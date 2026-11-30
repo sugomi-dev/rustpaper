@@ -321,9 +321,10 @@ fn renderers() -> Vec<u32> {
 /// showed kept rendering, and so did WE under the Playback rules' Pause.
 /// Stopped, WE's frames freeze where they are and it takes no CPU; the card
 /// went from ~32 W to 24 W, and after SIGCONT it played on with no restart
-/// (2026-11-23). Only with the private stage: nothing there pings its
-/// clients, while a desktop's compositor could flag a stopped window as not
-/// responding.
+/// (2026-11-23). On a desktop stage only once every window's hidden output
+/// stopped rendering (Stage::rest): Hyprland (ANR dialog on, 3 missed pings)
+/// showed no "not responding" dialog in 100 s with WE stopped, and WE played
+/// on after SIGCONT (2026-11-29).
 pub fn set_paused(paused: bool) {
     if PAUSED.swap(paused, Ordering::SeqCst) == paused {
         return;

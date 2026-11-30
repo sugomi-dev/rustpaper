@@ -406,7 +406,9 @@ state above. A degraded WE whose windows still exist is found by their rate
 paused and on the desktop the whole time, delivered under 4 fps for two
 minutes in a row restarts WE (at most every 15 minutes; a wallpaper slow
 from the start never counts). No false restart through the tests of
-2026-11-29 (an hour of switches, pauses, both stages). It also applies the **Playback rules** (state.json, the
+2026-11-29 (an hour of switches, pauses, both stages); a WE throttled from
+outside (SIGSTOP 1.5 s, SIGCONT 30 ms in a loop) dropped from 60 to 1.7
+fps, and two minutes later the watchdog restarted it, back at 60 fps. It also applies the **Playback rules** (state.json, the
 selector's Performance tab).
 - **Conditions**, per monitor (from the desktop adapter's `coverage`, and
   `power::on_battery`):
@@ -489,13 +491,15 @@ a monitor *renders* (the owner of a shared group, `share_plan`) in mpv:
   it on exit and on start (one killed while WE was stopped). Only with the
   private stage: nothing there pings its clients, while a desktop's
   compositor could flag a stopped window as not responding, so with a
-  desktop stage WE keeps rendering and only its audio is muted; the paused
-window's hidden output stops rendering instead (`Stage::rest`: Hyprland's
-DPMS of `RP-<output>`, Sway's `output ... power off`). The compositor then
-neither composites nor captures it: with HDMI-A-1's window resting the card
-went from 83.5 W to 75.4 W and Hyprland from 5.1% to 3.4% of a core, but
-WE went on rendering (85.6% CPU, its GPU share unchanged; XWayland paces a
-window without frame callbacks on a timer). Pausing is
+  desktop stage a paused window's hidden output stops rendering first
+(`Stage::rest`: Hyprland's DPMS of `RP-<output>`, Sway's `output ... power
+off`): the compositor neither composites nor captures it (HDMI-A-1's window
+resting: the card 83.5 W -> 75.4 W, Hyprland 5.1% -> 3.4% of a core), but
+WE renders on (XWayland paces a window without frame callbacks on a
+timer). Once every window rests, WE is stopped as on the private stage:
+with Hyprland's ANR dialog on (3 missed pings) no "not responding" dialog
+came in 100 s with WE stopped, the card went from 76.0 W to 11.2 W, and
+after SIGCONT the window played at 60 fps again (2026-11-29). Pausing is
   per renderer: each mpv pauses when every monitor it feeds is paused, WE
   when every monitor showing one of its windows is.
 - **WE's leftover window renders small.** WE's window of a monitor that
@@ -745,9 +749,9 @@ on DP-1 (1920x1080), 20 s averages:
   (they need the helper, see "Clicks on web wallpapers").
 - **No keyboard input** reaches WE's windows (WE's wallpapers rarely use
   it).
-- **Desktop stages never pause WE** (no SIGSTOP there, see "WE only when
-  needed"): a paused window's hidden output stops rendering, which saves
-  the compositor's work, but WE keeps rendering it, muted.
+- **Desktop stages pause WE only when every window rests** (see "WE only
+  when needed"): one paused monitor next to a playing one keeps WE
+  rendering its window, shown nowhere.
 - **Video wallpapers in mpv**: property values of video wallpapers are not
   mapped to mpv: none of the 30 video wallpapers installed here declares
   anything but `schemecolor`, so alignment and playback rate would have

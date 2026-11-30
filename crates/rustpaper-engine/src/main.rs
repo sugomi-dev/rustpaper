@@ -637,8 +637,14 @@ fn reload(
     let new_audio = new.mute != old.mute && audio_mismatch();
     // so does the sandbox (launch.rs), turned on or off or missing a
     // wallpaper folder
-    launch::share_folders(&outside_folders(new));
-    let new_sandbox = sandbox_mismatch(new);
+    // (only when that changed: a launch option of another build that ignores
+    // the setting would otherwise restart WE on every reload)
+    let folders = outside_folders(new);
+    launch::share_folders(&folders);
+    let new_sandbox = (new.sandbox != old.sandbox
+        || new.offline != old.offline
+        || folders != outside_folders(old))
+        && sandbox_mismatch(new);
     if ctx.we_on
         && (new_driver
             || new_audio
@@ -1228,9 +1234,11 @@ fn watchdog(
                 t.resting = rest;
             }
         }
+        // with every window resting nothing shows WE: stopped as on the
+        // private stage (we::set_paused, docs/ENGINE.md "WE only when needed")
+        we::set_paused(all);
     }
-    // muted then too: WE's own `-control mute` does nothing (audio.rs), and
-    // with a desktop stage WE is never stopped
+    // muted then too: WE's own `-control mute` does nothing (audio.rs)
     if we_on {
         we_audio.apply(cfg.volume, cfg.mute || all);
     }
