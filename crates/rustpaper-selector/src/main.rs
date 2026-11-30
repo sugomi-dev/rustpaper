@@ -510,6 +510,12 @@ struct SettingsView {
     animated_lock: bool,
 }
 
+/// The sidebar's engine status: whether an engine shows the wallpapers.
+#[tauri::command]
+fn engine_status(state: tauri::State<EngineState>) -> bool {
+    engine_running(&state)
+}
+
 #[tauri::command]
 fn get_settings() -> SettingsView {
     let st = state::load();
@@ -874,7 +880,8 @@ fn main() {
             get_roles,
             clear_role,
             set_screensaver,
-            desktop_info
+            desktop_info,
+            engine_status
         ])
         // Closing the selector leaves the wallpaper running: systemd runs the
         // engine (or, without systemd, dropping a `Child` doesn't kill it and

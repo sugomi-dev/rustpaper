@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { WorkshopItem, WorkshopKind, WorkshopSort } from "../api/schemas";
 import { useLibrary } from "../store/library";
 import { fmtCount, fmtSize, hasMore, isDownloading, useWorkshop } from "../store/workshop";
-import { Badge, Button, Card, Thumb, field } from "./common";
+import { Badge, Button, Card, PageHeader, Thumb, field } from "./common";
 
 const SORTS: [WorkshopSort, string][] = [
   ["trend", "Trending this week"],
@@ -25,7 +25,7 @@ const KINDS: [WorkshopKind, string][] = [
 function Actions({ it, onApply }: { it: WorkshopItem; onApply: () => void }) {
   const { subscribe, unsubscribe } = useWorkshop();
   const s = it.state;
-  const cls = "flex-1 px-1.5 py-1 text-xs";
+  const cls = "h-8 flex-1 px-2 text-xs";
   if (isDownloading(s)) {
     const pct = s.total ? Math.floor((100 * s.downloaded) / s.total) : 0;
     return (
@@ -90,53 +90,62 @@ export function WorkshopView({ onApplied }: { onApplied: () => void }) {
   };
 
   return (
-    <div ref={scroller} className="flex-1 overflow-y-auto">
-      <div className="flex flex-wrap items-center gap-2.5 px-5 pt-3.5">
-        <input
-          type="search"
-          className={`${field} w-64`}
-          placeholder="Search the Workshop (Enter)"
-          value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key !== "Enter") return;
-            ws.setFilter({ search });
-            void ws.load(true);
-          }}
-        />
-        <select className={field} value={ws.sort} onChange={(e) => ws.setFilter({ sort: e.currentTarget.value as WorkshopSort })}>
-          {SORTS.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <select className={field} value={ws.kind} onChange={(e) => ws.setFilter({ kind: e.currentTarget.value as WorkshopKind })}>
-          {KINDS.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
+    <div ref={scroller} className="min-w-0 flex-1 overflow-y-auto">
+      <PageHeader title="Workshop">
+        <label>
+          <span className="sr-only">Search the Workshop</span>
+          <input
+            type="search"
+            className={`${field} w-64`}
+            placeholder="Search the Workshop (Enter)"
+            value={search}
+            onChange={(e) => setSearch(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter") return;
+              ws.setFilter({ search });
+              void ws.load(true);
+            }}
+          />
+        </label>
+        <label>
+          <span className="sr-only">Order</span>
+          <select className={field} value={ws.sort} onChange={(e) => ws.setFilter({ sort: e.currentTarget.value as WorkshopSort })}>
+            {SORTS.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="sr-only">Type</span>
+          <select className={field} value={ws.kind} onChange={(e) => ws.setFilter({ kind: e.currentTarget.value as WorkshopKind })}>
+            {KINDS.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="flex cursor-pointer items-center gap-1.5 text-sm whitespace-nowrap text-sub" title="Also show items rated Questionable or Mature">
           <input type="checkbox" checked={ws.mature} onChange={(e) => ws.setFilter({ mature: e.currentTarget.checked })} />
           Mature
         </label>
-      </div>
-      <div className="px-5 pt-2.5 text-sm text-sub">{ws.status}</div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-3.5 p-5">
+      </PageHeader>
+      <div className="border-b border-line px-6 pb-4 text-sm text-sub">{ws.status}</div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4 px-6 pt-5 pb-6">
         {ws.items.map((it) => (
-          <Card key={it.id} interactive={false}>
+          <Card key={it.id}>
             <Thumb src={it.preview_url || null} />
-            <div className="px-2.5 py-2">
-              <div className="truncate text-sm" title={it.title}>
+            <div className="px-3 py-2.5">
+              <div className="truncate text-sm font-medium" title={it.title}>
                 {it.title || it.id}
               </div>
               <div className="mt-1 flex gap-1">
                 <Badge>{it.kind}</Badge>
                 {it.rating !== "everyone" && <Badge>{it.rating}</Badge>}
               </div>
-              <div className="mt-1 flex justify-between gap-1.5 text-[0.72rem] text-muted">
+              <div className="mt-1 flex justify-between gap-1.5 text-[0.72rem] text-sub">
                 <span>{fmtCount(it.subscriptions)} subscribers</span>
                 <span>{it.file_size ? fmtSize(it.file_size) : ""}</span>
               </div>

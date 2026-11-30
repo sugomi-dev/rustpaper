@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../api/tauri", () => ({ api }));
 
 import { useToast } from "../store/toast";
-import { SANDBOX_LIMITS, WallpaperEngineSection } from "./PerformanceView";
+import { SANDBOX_LIMITS, WallpaperEngineSection } from "./SettingsView";
 
 function view(over: Partial<PerformanceView> = {}): PerformanceView {
   return {
@@ -36,8 +36,7 @@ function view(over: Partial<PerformanceView> = {}): PerformanceView {
   };
 }
 
-const checkbox = (row: string) =>
-  screen.getByText(row).parentElement!.querySelector("input[type=checkbox]") as HTMLInputElement;
+const toggle = (name: string) => screen.getByRole("switch", { name }) as HTMLButtonElement;
 
 beforeEach(() => {
   for (const f of Object.values(api)) f.mockReset().mockResolvedValue(undefined);
@@ -86,13 +85,13 @@ describe("WallpaperEngineSection", () => {
 
   it("toggles the sandbox and the network", () => {
     render(<WallpaperEngineSection view={view()} />);
-    fireEvent.click(checkbox("Network"));
+    fireEvent.click(toggle("Cut the network"));
     expect(api.setOffline).toHaveBeenCalledWith(true);
     expect(screen.getByText("Cut")).toBeTruthy();
-    fireEvent.click(checkbox("Sandbox"));
+    fireEvent.click(toggle("Sandbox"));
     expect(api.setSandbox).toHaveBeenCalledWith(false);
     // the network switch needs the sandbox
-    expect(checkbox("Network").disabled).toBe(true);
+    expect(toggle("Cut the network").disabled).toBe(true);
   });
 
   it("says what the sandbox does not hide", () => {
@@ -102,7 +101,7 @@ describe("WallpaperEngineSection", () => {
 
   it("needs the launch option for the sandbox", () => {
     render(<WallpaperEngineSection view={view({ launch_option: { set: false, current: false, engine: null } })} />);
-    expect(checkbox("Sandbox").disabled).toBe(true);
-    expect(checkbox("Network").disabled).toBe(true);
+    expect(toggle("Sandbox").disabled).toBe(true);
+    expect(toggle("Cut the network").disabled).toBe(true);
   });
 });

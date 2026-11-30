@@ -17,6 +17,8 @@
   --color-green: #a6e3a1;
   --color-yellow: #f9e2af;
   --color-ink: #11111b;
+  /* the sugomi wordmark: JetBrains Mono, italic, extra bold */
+  --font-brand: "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, monospace;
 }
 
 :root {

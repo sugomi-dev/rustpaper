@@ -6,6 +6,7 @@ import type { z } from "zod";
 import {
   Colors,
   DesktopInfo,
+  EngineStatus,
   PerformanceView,
   type Playback,
   type VideoPlayer,
@@ -85,6 +86,7 @@ export const api = {
   workshopSubscriptions: () => call(Subscriptions, "workshop_subscriptions"),
   getTheme: () => call(MaybeTheme, "get_theme"),
   desktopInfo: () => call(DesktopInfo, "desktop_info"),
+  engineStatus: () => call(EngineStatus, "engine_status"),
   themeFromWallpaper: (id: string) => run("theme_from_wallpaper", { id }),
   setWallpaperTheme: (enabled: boolean) => run("set_wallpaper_theme", { enabled }),
   /// resolves to the engine's note for the user

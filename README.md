@@ -129,7 +129,7 @@ override them).
   dropdowns, text) like WE, and sends them to WE live.
 - **Workshop store**: browse, search and subscribe from the selector
   (through your running Steam client).
-- **Performance tab** like WE's:
+- **Performance page** like WE's:
   - quality presets and settings (FPS, anti-aliasing, texture resolution,
     post-processing, shadows, lighting);
   - Playback rules: pause when a window is fullscreen, maximized/tiled or
@@ -139,7 +139,7 @@ override them).
   wallpaper's colors.
 - **A wallpaper per monitor, per role**: each monitor's desktop, the lock
   screen and a screensaver (each monitor's own) can each show a different
-  wallpaper ("Apply to" in the selector). The screensaver covers the windows
+  wallpaper (the Apply tab in the selector). The screensaver covers the windows
   after a delay without input and replaces Omarchy's.
 - **Animated lock screen**: the live wallpaper behind the password prompt,
   on any compositor with `ext-session-lock-v1`. One switch in the selector
@@ -172,9 +172,9 @@ How it works, measurements and known gaps:
   installed, Rustpaper plays video wallpapers in mpv with your GPU's video
   decoder instead (1.9% for the same video), on its private stage; scenes
   and web wallpapers stay on Wallpaper Engine, and Wallpaper Engine pauses
-  when no monitor needs it. Performance tab -> "Play videos with" switches
+  when no monitor needs it. Performance page -> "Play videos with" switches
   back to Wallpaper Engine.
-- **Pause when covered**: the Playback rules (Performance tab) pause a
+- **Pause when covered**: the Playback rules (Performance page) pause a
   monitor's wallpaper under fullscreen or tiled windows.
 - **Lower FPS** in the Quality settings: Wallpaper Engine renders scenes at
   that rate.
@@ -186,7 +186,7 @@ How it works, measurements and known gaps:
   XWayland work: measured with a 4K and a 1080p monitor, the CPU went from
   17.1% to 4.7% of a core and the graphics card from 33.0 W to 31.7 W; on
   NVIDIA the GPU load stayed the same (its Vulkan driver does the copy
-  instead). Turn it on in the Performance tab ("Wine's Wayland driver") or
+  instead). Turn it on in the Settings page ("Wine's Wayland driver") or
   with `rustpaper we-proton enable`. It uses the newest GE-Proton in
   Steam's `compatibilitytools.d` or downloads the latest one (~600 MB,
   checksum verified), makes it Wallpaper Engine's compatibility tool
@@ -216,7 +216,7 @@ Cargo workspace under `crates/`:
   Wallpaper Engine, hosts it in the private stage, and has desktop adapters
   for each compositor.
 - **`rustpaper-selector`**: Tauri desktop app (gallery, properties,
-  Workshop store, Performance tab).
+  Workshop store, Performance and Settings pages).
 - **`rustpaper-workshop`**: the store's bridge to the Steam client
   (Steamworks).
 
