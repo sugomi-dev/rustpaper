@@ -499,7 +499,17 @@ WE renders on (XWayland paces a window without frame callbacks on a
 timer). Once every window rests, WE is stopped as on the private stage:
 with Hyprland's ANR dialog on (3 missed pings) no "not responding" dialog
 came in 100 s with WE stopped, the card went from 76.0 W to 11.2 W, and
-after SIGCONT the window played at 60 fps again (2026-11-29). Pausing is
+after SIGCONT the window played at 60 fps again (2026-11-29).
+
+A paused monitor next to playing ones cannot stop WE (one process renders
+every window), so WE renders its window small (`shrink_window`, 160x90,
+see "WE's leftover window renders small") and full size again on resume;
+for `REGROW` (4 s, WE loads it in 1-3 s) the monitor keeps its last frame
+(the stage drops the window's frames; a desktop stage keeps its hidden
+output dark). Measured on the private stage (2026-11-30): the 4K Angel
+paused under the focused window, the sundial playing on DP-1: the card
+81.9 W -> 43.1 W, DP-1 at 60 fps; on resume HDMI-A-1 was back at 60 fps
+and 80.3 W. Pausing is
   per renderer: each mpv pauses when every monitor it feeds is paused, WE
   when every monitor showing one of its windows is.
 - **WE's leftover window renders small.** WE's window of a monitor that
@@ -749,9 +759,6 @@ on DP-1 (1920x1080), 20 s averages:
   (they need the helper, see "Clicks on web wallpapers").
 - **No keyboard input** reaches WE's windows (WE's wallpapers rarely use
   it).
-- **Desktop stages pause WE only when every window rests** (see "WE only
-  when needed"): one paused monitor next to a playing one keeps WE
-  rendering its window, shown nowhere.
 - **Video wallpapers in mpv**: property values of video wallpapers are not
   mapped to mpv: none of the 30 video wallpapers installed here declares
   anything but `schemecolor`, so alignment and playback rate would have

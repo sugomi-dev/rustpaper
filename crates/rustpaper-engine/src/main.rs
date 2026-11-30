@@ -106,6 +106,9 @@ struct Target {
     shrunk: bool,
     /// WE was asked for this monitor's window at least once.
     asked: bool,
+    /// Grown back from `shrunk`: its frames are held back until then, while
+    /// WE loads it at full size (`REGROW`).
+    regrow_until: Option<Instant>,
 }
 
 fn fail(msg: impl std::fmt::Display) -> ! {
@@ -263,6 +266,7 @@ fn run() {
                 resting: false,
                 shrunk: false,
                 asked: false,
+                regrow_until: None,
             };
             mirrors
                 .add(&qh, &t.output.name, &t.title, private_stage.is_none())
@@ -527,7 +531,7 @@ fn run() {
                 &cfg,
                 &mut targets,
                 &mut mirrors,
-                private_stage.is_some(),
+                private_stage.as_ref(),
                 &mut we_audio,
                 mode,
                 we_on,
@@ -929,15 +933,26 @@ fn assign(cfg: &Config, mode: Mode, targets: &mut [Target], ctx: &Ctx, force: bo
     // window): the stage drops their frames (shrink_window has WE render
     // them small)
     if let Some(p) = ctx.private {
-        p.set_idle(
-            targets
-                .iter()
-                .filter(|t| t.source.is_some() || t.player.is_some())
-                .map(|t| t.title.clone())
-                .collect(),
-        );
+        p.set_idle(idle_titles(targets));
     }
 }
+
+/// WE's windows whose frames no monitor shows now: another monitor's window
+/// or a video in mpv shows instead, or the window is rendered small (a
+/// paused monitor) or still growing back from that.
+fn idle_titles(targets: &[Target]) -> std::collections::HashSet<String> {
+    targets
+        .iter()
+        .filter(|t| {
+            t.source.is_some() || t.player.is_some() || t.shrunk || t.regrow_until.is_some()
+        })
+        .map(|t| t.title.clone())
+        .collect()
+}
+
+/// How long a window grown back to full size keeps its monitor on the last
+/// frame: WE takes 1-3 s to load it again (see "Switching wallpapers").
+const REGROW: Duration = Duration::from_secs(4);
 
 /// For monitors (pixel size, wallpaper), the index of the monitor whose
 /// window each one shows, None for those that render their own: equal
@@ -1103,7 +1118,7 @@ fn watchdog(
     cfg: &Config,
     targets: &mut [Target],
     mirrors: &mut Mirrors,
-    freeze: bool,
+    private: Option<&PrivateStage>,
     we_audio: &mut audio::WeAudio,
     mode: Mode,
     we_on: bool,
@@ -1213,6 +1228,34 @@ fn watchdog(
     // no monitor shows a WE window (every one plays a video in mpv, or the
     // Playback rules paused them all): WE pauses, so it costs nothing
     let all = !we_needed || !we_playing;
+    let freeze = private.is_some();
+    // a paused monitor next to playing ones: WE renders its window small
+    // (it cannot be stopped for one window), full size again on resume
+    if we_on {
+        let now = Instant::now();
+        for (t, (_, group_paused)) in targets
+            .iter_mut()
+            .filter(|t| t.source.is_none())
+            .zip(&owners)
+        {
+            if t.player.is_some() {
+                continue;
+            }
+            let paused = !locked && *group_paused;
+            if paused && !all && !t.shrunk {
+                shrink_window(t);
+            } else if !paused && t.shrunk {
+                open_window(t);
+                t.regrow_until = Some(now + REGROW);
+            }
+            if t.regrow_until.is_some_and(|u| now >= u) {
+                t.regrow_until = None;
+            }
+        }
+        if let Some(p) = private {
+            p.set_idle(idle_titles(targets));
+        }
+    }
     if we_on && freeze {
         we::set_paused(all);
     }
@@ -1223,7 +1266,9 @@ fn watchdog(
             .filter(|t| t.source.is_none())
             .zip(&owners)
         {
-            let rest = t.player.is_none() && !locked && *group_paused;
+            // a window growing back stays dark until WE drew it full size
+            let rest =
+                t.player.is_none() && ((!locked && *group_paused) || t.regrow_until.is_some());
             if rest != t.resting {
                 eprintln!(
                     "{}: {} rendering its window",
