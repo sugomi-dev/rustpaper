@@ -593,6 +593,8 @@ struct PerformanceView {
     stage: StageChoice,
     /// WE runs with a private home (launch.rs in the engine).
     sandbox: bool,
+    /// ...and without network.
+    offline: bool,
     launch_option: LaunchOptionView,
 }
 
@@ -648,6 +650,7 @@ fn get_performance() -> PerformanceView {
         wine_wayland: st.wine_wayland,
         stage: st.stage,
         sandbox: st.sandbox,
+        offline: st.offline,
         launch_option: launch_option_view(),
     }
 }
@@ -686,6 +689,15 @@ fn set_stage(stage: StageChoice, state: tauri::State<EngineState>) -> Result<(),
 fn set_sandbox(enabled: bool, state: tauri::State<EngineState>) -> Result<(), String> {
     let mut st = state::load();
     st.sandbox = enabled;
+    state::save(&st).map_err(|e| e.to_string())?;
+    refresh_if_running(&state)
+}
+
+/// WE's sandbox without network. The engine restarts WE to apply it.
+#[tauri::command]
+fn set_offline(enabled: bool, state: tauri::State<EngineState>) -> Result<(), String> {
+    let mut st = state::load();
+    st.offline = enabled;
     state::save(&st).map_err(|e| e.to_string())?;
     refresh_if_running(&state)
 }
@@ -848,6 +860,7 @@ fn main() {
             setup_steam,
             set_stage,
             set_sandbox,
+            set_offline,
             set_wine_wayland,
             workshop_query,
             workshop_subscribe,

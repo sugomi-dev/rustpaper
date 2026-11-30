@@ -40,6 +40,7 @@ pub fn main(argv: &[String]) -> ! {
     let cmd = argv.get(1).map(String::as_str).unwrap_or_default();
     let rest: Vec<&str> = argv.iter().skip(2).map(String::as_str).collect();
     let code = match cmd {
+        "lock" if rest.first() == Some(&"--fingerprint") => fingerprint(rest.get(1).copied()),
         "lock" if rest.contains(&"--foreground") => foreground(),
         "lock" => lock(),
         "lock-daemon" => match daemon::run(adapter::detect()) {
@@ -182,6 +183,30 @@ fn foreground() -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("lock: {e}");
+            1
+        }
+    }
+}
+
+/// `rustpaper lock --fingerprint <service>`: one pam_fprintd attempt for
+/// the lock screen (screen.rs), in a process of its own so the lock can stop
+/// it mid-scan (lid closed, displays off): PAM has no way to cancel a
+/// conversation from outside, and pam_fprintd waits on the reader for up to
+/// its timeout. fprintd releases the reader when this process goes away.
+/// Each PAM message is one line on stdout; exit status 0 is a match.
+fn fingerprint(service: Option<&str>) -> i32 {
+    use std::io::Write;
+    let Some(service) = service else {
+        return 2;
+    };
+    let mut out = std::io::stdout().lock();
+    match pam::authenticate_fingerprint(service, &mut |m| {
+        let _ = writeln!(out, "{}", m.replace('\n', " "));
+        let _ = out.flush();
+    }) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("lock: fingerprint: {e}");
             1
         }
     }

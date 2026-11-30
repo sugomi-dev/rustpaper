@@ -129,6 +129,8 @@ pub struct Mirror {
     locked: bool,
     /// Frames shown since the counter was last reset (stats).
     pub frames: u32,
+    /// Paused at some point since then (the rate does not count).
+    pub paused_seen: bool,
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: WpViewport,
@@ -216,6 +218,8 @@ pub struct Mirrors {
     /// Pointer input over a monitor's wallpaper since the last
     /// `take_pointer`, for WE's window there (private stage).
     pointer_events: Vec<(String, PointerInput)>,
+    /// Captured monitors (desktop stages) take the pointer too.
+    captured_pointer: bool,
     /// The current idle notification and its timeout (seconds).
     idle_watch: Option<(u32, ExtIdleNotificationV1)>,
     /// No input for the timeout (until the next input).
@@ -266,6 +270,7 @@ impl Mirrors {
             cursor_device: None,
             pointer_on: None,
             pointer_events: Vec::new(),
+            captured_pointer: false,
             idle_watch: None,
             idle: false,
             screensaver: false,
@@ -338,6 +343,7 @@ impl Mirrors {
             paused: false,
             locked: false,
             frames: 0,
+            paused_seen: false,
             surface,
             layer,
             viewport,
@@ -560,9 +566,20 @@ impl Mirrors {
         self.idle_watch = Some((secs, n));
     }
 
-    /// Whether the wallpaper of private-stage monitors takes the pointer.
+    /// Whether the wallpaper takes the pointer: on the private stage, and
+    /// on a desktop stage once the engine forwards it there (xpointer.rs).
     fn takes_pointer(&self, capture: bool) -> bool {
-        !capture && self.cursor_shape.is_some()
+        (!capture || self.captured_pointer) && self.cursor_shape.is_some()
+    }
+
+    /// A desktop stage: the captured monitors take the pointer too, which
+    /// the engine sends WE's windows as X events (xpointer.rs).
+    pub fn forward_captured_pointer(&mut self, qh: &QueueHandle<Self>) {
+        self.captured_pointer = true;
+        for m in &self.list {
+            self.set_input(qh, &m.surface, m.capture);
+            m.surface.commit();
+        }
     }
 
     /// The input region of a wallpaper surface on the desktop: the whole

@@ -76,7 +76,8 @@ with the measurement or observation that justified it.
   - `launch.rs`: `rustpaper we-launch %command%` (WE's Steam launch option,
     points WE at the private stage, starts it in its sandbox: a private
     home through pressure-vessel) and `rustpaper setup-steam` (writes it).
-  - Debugging: `RUSTPAPER_NO_WE=1` runs only the stage and the mirror (test
+  - Debugging: `RUSTPAPER_NO_EXPLICIT_SYNC=1` keeps the stage on implicit
+    sync; `RUSTPAPER_NO_WE=1` runs only the stage and the mirror (test
     with any X client titled `rustpaper-<output>`);
     `RUSTPAPER_DEBUG_POINTER=1` logs the pointer input the stage hands WE's
     windows (leaves, buttons), and the lock screen's.
@@ -95,6 +96,9 @@ with the measurement or observation that justified it.
     `rustpaper_media.dll` in WE's prefix, writes what the host's MPRIS
     players play into `~/.cache/rustpaper/media`, carries out WE's
     play/pause/next.
+  - `xpointer.rs`: desktop stages: the user's pointer over a wallpaper
+    reaches WE's window as synthetic X events.
+  - `health.rs`: a degraded WE, from its windows' frame rates.
   - `upgrade.rs`: after a package update replaced the binary, the engine
     and the lock daemon exec the new one (same PID).
   - `power.rs`: on battery or not.
@@ -204,10 +208,14 @@ journalctl --user -u rustpaper -f           # its log
   with `pam_permit` / `pam_deny` (`rustpaper-lock` once a package
   installed /etc/pam.d/rustpaper-lock, else `login`: write both;
   `rustpaper-lock-fingerprint` plus `RUSTPAPER_LOCK_FINGERPRINT=1` for the
-  fingerprint, `RUSTPAPER_LOCK_POWER=suspend,reboot,poweroff` for power
-  buttons that only log); type
-  with `WAYLAND_DISPLAY=<nested> wtype` (`-P BackSpace -s 1500 -p
-  BackSpace` holds a key).
+  fingerprint (`pam_exec.so /usr/bin/sleep 20` stands in for a reader
+  waiting), `RUSTPAPER_LOCK_LID=<file>` for a lid closed while the file
+  exists, `RUSTPAPER_LOCK_POWER=switchtogreeter,suspend,reboot,poweroff`
+  for power buttons that only log); type with `WAYLAND_DISPLAY=<nested>
+  wtype` (`-P BackSpace -s 1500 -p BackSpace` holds a key). A nested
+  Sway hangs when one of its outputs is powered back on; a nested
+  Hyprland (`Hyprland -c <minimal.lua>`, window rule for class
+  `aquamarine` to the hidden workspace) offers ext-background-effect.
   Never run `lock-setup enable` on the user's session without asking: it
   rewires their lock triggers.
 - When unsure about an API (wayland-client, Hyprland's Lua API, Tauri), read

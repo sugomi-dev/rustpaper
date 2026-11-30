@@ -64,6 +64,8 @@ pub struct Config {
     pub wine_wayland: bool,
     /// WE in its sandbox (state.json `sandbox`, launch.rs).
     pub sandbox: bool,
+    /// ...without network (state.json `offline`).
+    pub offline: bool,
 }
 
 impl Config {
@@ -155,6 +157,8 @@ pub fn parse_args() -> (Source, Option<String>) {
         eprintln!("error: {e}");
         std::process::exit(1);
     });
+    // the sandbox is the user's choice, not the wallpaper's
+    let saved = state::load();
     let config = Config {
         desktop: Choice {
             project,
@@ -170,7 +174,8 @@ pub fn parse_args() -> (Source, Option<String>) {
         stage: stage.unwrap_or_default(),
         video_player: VideoPlayer::default(),
         wine_wayland: false,
-        sandbox: state::load().sandbox,
+        sandbox: saved.sandbox,
+        offline: saved.offline,
     };
     (Source::Args(Box::new(config)), output)
 }
@@ -232,6 +237,7 @@ pub fn service_config() -> Result<Config, String> {
         video_player: st.video_player,
         wine_wayland: st.wine_wayland,
         sandbox: st.sandbox,
+        offline: st.offline,
     })
 }
 
@@ -261,6 +267,7 @@ mod tests {
             video_player: VideoPlayer::Mpv,
             wine_wayland: false,
             sandbox: true,
+            offline: false,
         };
         assert_eq!(cfg.choice("DP-1", Mode::Desktop), &c("dp"));
         assert_eq!(cfg.choice("HDMI-A-1", Mode::Desktop), &c("all"));

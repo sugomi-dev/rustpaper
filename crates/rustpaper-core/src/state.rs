@@ -157,6 +157,10 @@ pub struct State {
     /// wallpapers) then sees the Steam library and Rustpaper's cache, not
     /// the user's files. On by default.
     pub sandbox: bool,
+    /// The sandbox also cuts WE off the network (a network namespace of its
+    /// own, launch.rs): web wallpapers that fetch feeds or weather then show
+    /// nothing new. Off by default; only with `sandbox` on.
+    pub offline: bool,
 }
 
 impl Default for State {
@@ -174,6 +178,7 @@ impl Default for State {
             video_player: VideoPlayer::Mpv,
             wine_wayland: false,
             sandbox: true,
+            offline: false,
         }
     }
 }
@@ -327,6 +332,7 @@ mod tests {
         assert_eq!(s.last_id.as_deref(), Some("1"));
         assert_eq!(s.volume, 100);
         assert!(s.sandbox, "the sandbox is on unless turned off");
+        assert!(!s.offline, "the network stays unless cut");
         assert_eq!(s.playback, Playback::default());
         assert!(s.performance.is_empty());
         assert_eq!(

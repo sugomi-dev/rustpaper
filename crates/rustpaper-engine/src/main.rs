@@ -33,6 +33,7 @@ mod audio;
 mod config;
 mod desktop;
 mod gbm;
+mod health;
 mod launch;
 mod lock;
 mod media;
@@ -44,6 +45,7 @@ mod upgrade;
 mod video;
 mod we;
 mod we_helper;
+mod xpointer;
 
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
@@ -97,6 +99,13 @@ struct Target {
     source: Option<String>,
     /// mpv playing this monitor's video wallpaper (video.rs) instead of WE.
     player: Option<video::Player>,
+    /// A desktop stage stopped rendering its window (Stage::rest).
+    resting: bool,
+    /// WE's window of this monitor, which no monitor shows now, was reopened
+    /// small (shrink_window).
+    shrunk: bool,
+    /// WE was asked for this monitor's window at least once.
+    asked: bool,
 }
 
 fn fail(msg: impl std::fmt::Display) -> ! {
@@ -251,6 +260,9 @@ fn run() {
                 configured: false,
                 source: None,
                 player: None,
+                resting: false,
+                shrunk: false,
+                asked: false,
             };
             mirrors
                 .add(&qh, &t.output.name, &t.title, private_stage.is_none())
@@ -277,6 +289,13 @@ fn run() {
     // who still uses each of WE's buffers (lock::feed::holders); a buffer
     // goes back to WE when neither the mirror nor the lock does
     let mut holders: HashMap<u64, u64> = HashMap::new();
+    // a desktop stage: the pointer reaches WE's windows as synthetic X
+    // events (xpointer.rs), on WE's X server once WE runs
+    let mut xpointer: Option<xpointer::XPointer> = None;
+    let mut xpointer_retry = Instant::now();
+    if private_stage.is_none() {
+        mirrors.forward_captured_pointer(&qh);
+    }
 
     // the screensaver: idle for its timeout (service mode hands Omarchy's
     // screensaver over to it, lock/adapter.rs)
@@ -301,6 +320,10 @@ fn run() {
     let mut upgrade = upgrade::Watch::default();
     let mut last_tick = Instant::now() - TICK;
     let mut stats = Instant::now();
+    // a degraded WE, from its windows' rates (health.rs); `steady`: the
+    // monitors showed the desktop the whole minute
+    let mut health = health::Health::default();
+    let mut steady = true;
     let fd = conn.backend().poll_fd().as_raw_fd();
     while !QUIT.load(Ordering::SeqCst) {
         let mut extra = vec![private_stage.as_ref().map_or(-1, |p| p.notify_fd())];
@@ -397,7 +420,24 @@ fn run() {
                     None => p.release(key),
                 }
             }
-        } else if let Some(f) = &mut feed {
+        } else {
+            if xpointer.is_none() && we_on && Instant::now() >= xpointer_retry {
+                xpointer_retry = Instant::now() + TICK;
+                xpointer = we::display().and_then(|d| xpointer::XPointer::connect(&d));
+            }
+            let lock_pointer = feed.as_mut().map(|f| f.take_pointer()).unwrap_or_default();
+            for (output, input) in mirrors.take_pointer().into_iter().chain(lock_pointer) {
+                if let Some(x) = &mut xpointer {
+                    x.send(&desktop::window_title(&output), input);
+                }
+            }
+            if let Some(x) = &mut xpointer {
+                x.keep_alive();
+            }
+        }
+        if private_stage.is_none()
+            && let Some(f) = &mut feed
+        {
             // a desktop stage: the mirror's captures to the lock, which
             // holds each until its compositor releases it
             let (keys, changed) = f.poll();
@@ -415,9 +455,6 @@ fn run() {
             for key in mirrors.take_captures_gone() {
                 f.gone(key);
             }
-            // WE's windows sit in the user's compositor here: the pointer
-            // does not reach them (docs/ENGINE.md, known gaps)
-            let _ = f.take_pointer();
         }
         mirrors.pump(&qh);
         if RELOAD.swap(false, Ordering::SeqCst) && service {
@@ -518,17 +555,49 @@ fn run() {
                 media.stop();
             }
         }
+        steady &= mode == Mode::Desktop;
         if stats.elapsed() >= Duration::from_secs(60) {
             let dt = stats.elapsed().as_secs_f64();
+            let mut samples = Vec::new();
             for m in &mut mirrors.list {
+                let fps = m.frames as f64 / dt;
                 eprintln!(
-                    "{}: {:.1} fps{}",
+                    "{}: {fps:.1} fps{}",
                     m.output,
-                    m.frames as f64 / dt,
                     if m.paused { " (paused)" } else { "" }
                 );
+                // WE's own window of this monitor, open for a while
+                let own = targets.iter().find(|t| {
+                    t.output.name == m.output
+                        && t.source.is_none()
+                        && t.player.is_none()
+                        && t.opened.elapsed() > Duration::from_secs(120)
+                });
+                if let Some(t) = own {
+                    samples.push((t.title.clone(), t.want.project.clone(), fps, !m.paused_seen));
+                }
                 m.frames = 0;
+                m.paused_seen = m.paused;
             }
+            let samples: Vec<health::Sample> = samples
+                .iter()
+                .map(|(title, project, fps, unpaused)| health::Sample {
+                    title,
+                    project: project.to_str().unwrap_or_default(),
+                    fps: *fps,
+                    counts: we_on && steady && *unpaused,
+                })
+                .collect();
+            if health.observe(&samples, Instant::now()) {
+                if we::restart(&cfg.performance) {
+                    stage.hide_we_ui();
+                }
+                for t in &mut targets {
+                    t.attempts = 0;
+                }
+                assign(&cfg, mode, &mut targets, &ctx(&cfg, we_on), true);
+            }
+            steady = mode == Mode::Desktop;
             stats = Instant::now();
         }
     }
@@ -566,8 +635,10 @@ fn reload(
     // the volume going to or from 0 turns WE's audio device off or on
     // (launch.rs), which also only applies to a WE started again
     let new_audio = new.mute != old.mute && audio_mismatch();
-    // so does the sandbox (launch.rs)
-    let new_sandbox = new.sandbox != old.sandbox && sandbox_mismatch(new.sandbox);
+    // so does the sandbox (launch.rs), turned on or off or missing a
+    // wallpaper folder
+    launch::share_folders(&outside_folders(new));
+    let new_sandbox = sandbox_mismatch(new);
     if ctx.we_on
         && (new_driver
             || new_audio
@@ -583,7 +654,7 @@ fn reload(
             } else if new_audio {
                 "audio turned on or off"
             } else if new_sandbox {
-                "sandbox turned on or off"
+                "the sandbox changed"
             } else {
                 "new quality settings"
             }
@@ -616,6 +687,8 @@ struct Ctx<'a> {
 /// Starts WE (through Steam, when it is not running), on the private stage
 /// when there is one; false when it could not be started.
 fn start_we(cfg: &Config, private: Option<&PrivateStage>, stage: &dyn Stage) -> bool {
+    // before WE starts: its sandbox shares these (launch.rs)
+    launch::share_folders(&outside_folders(cfg));
     if !we::ensure_running(&cfg.performance) {
         eprintln!("error: Wallpaper Engine is not running (start it from Steam)");
         return false;
@@ -643,13 +716,20 @@ fn start_we(cfg: &Config, private: Option<&PrivateStage>, stage: &dyn Stage) -> 
             launch::WeAudio::wanted()
         );
         we::restart(&cfg.performance);
-    } else if sandbox_mismatch(cfg.sandbox) {
+    } else if sandbox_mismatch(cfg) {
         eprintln!(
             "sandbox: Wallpaper Engine runs {}: restarting it",
-            if cfg.sandbox {
-                "outside its sandbox"
-            } else {
-                "in its sandbox, which is off"
+            match we::sandboxed() {
+                Some(false) => "outside its sandbox",
+                Some(true) if !cfg.sandbox => "in its sandbox, which is off",
+                Some(true) if we::offline() != cfg.offline => {
+                    if cfg.offline {
+                        "with network, which is cut now"
+                    } else {
+                        "without network, which is back now"
+                    }
+                }
+                _ => "in a sandbox without a wallpaper's folder",
             }
         );
         we::restart(&cfg.performance);
@@ -658,10 +738,46 @@ fn start_we(cfg: &Config, private: Option<&PrivateStage>, stage: &dyn Stage) -> 
     true
 }
 
-/// The running WE is (not) sandboxed while `wanted` says otherwise, and
-/// the launch option runs us: a restart through Steam then fixes it.
-fn sandbox_mismatch(wanted: bool) -> bool {
-    we::sandboxed().is_some_and(|s| s != wanted) && launch::configured()
+/// The running WE is (not) sandboxed while `cfg` says otherwise, or its
+/// sandbox lacks a wallpaper folder `cfg` plays, and the launch option runs
+/// us: a restart through Steam then fixes it.
+fn sandbox_mismatch(cfg: &Config) -> bool {
+    let wrong = match we::sandboxed() {
+        None => false,
+        Some(s) if s != cfg.sandbox => true,
+        Some(false) => false,
+        Some(true) => {
+            let shared = we::sandbox_shared();
+            we::offline() != cfg.offline || outside_folders(cfg).iter().any(|d| !shared.contains(d))
+        }
+    };
+    wrong && launch::configured()
+}
+
+/// The folders of `cfg`'s wallpapers outside the Workshop
+/// (`rustpaper <dir>`), which WE's sandbox only reaches when shared.
+fn outside_folders(cfg: &Config) -> Vec<std::path::PathBuf> {
+    let roots: Vec<_> = rustpaper_core::paths::wallpaper_dirs()
+        .into_iter()
+        .map(|r| r.canonicalize().unwrap_or(r))
+        .collect();
+    let choices = std::iter::once(&cfg.desktop)
+        .chain(cfg.monitors.values())
+        .chain(cfg.lock.as_ref())
+        .chain(cfg.screensaver.all.as_ref())
+        .chain(cfg.screensaver.monitors.values());
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for c in choices {
+        let Some(dir) = c.project.parent() else {
+            continue;
+        };
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        if roots.iter().any(|r| dir.starts_with(r)) || dirs.contains(&dir) {
+            continue;
+        }
+        dirs.push(dir);
+    }
+    dirs
 }
 
 /// The running WE has another audio driver than the launch option would
@@ -733,7 +849,12 @@ fn assign(cfg: &Config, mode: Mode, targets: &mut [Target], ctx: &Ctx, force: bo
     let names: Vec<String> = targets.iter().map(|t| t.output.name.clone()).collect();
     for ((t, want), leader) in targets.iter_mut().zip(wants).zip(plan) {
         let source = leader.map(|l| names[l].clone());
+        // it showed its own WE window until now
+        let had_window = t.asked && t.source.is_none() && t.player.is_none();
         if let Some(src) = &source {
+            if had_window && ctx.we_on {
+                shrink_window(t);
+            }
             if t.source.as_ref() != Some(src) {
                 eprintln!(
                     "{}: shows {src}'s window ({})",
@@ -775,6 +896,9 @@ fn assign(cfg: &Config, mode: Mode, targets: &mut [Target], ctx: &Ctx, force: bo
                 },
             };
             if playing {
+                if had_window && ctx.we_on {
+                    shrink_window(t);
+                }
                 p.set_feed(&t.output.name, Feed::Mpv);
                 if changed {
                     eprintln!("{}: {} (mpv)", t.output.name, want.project.display());
@@ -794,6 +918,18 @@ fn assign(cfg: &Config, mode: Mode, targets: &mut [Target], ctx: &Ctx, force: bo
                 open_window(t);
             }
         }
+    }
+    // WE's windows no monitor shows (a video in mpv, another monitor's
+    // window): the stage drops their frames (shrink_window has WE render
+    // them small)
+    if let Some(p) = ctx.private {
+        p.set_idle(
+            targets
+                .iter()
+                .filter(|t| t.source.is_some() || t.player.is_some())
+                .map(|t| t.title.clone())
+                .collect(),
+        );
     }
 }
 
@@ -883,9 +1019,54 @@ fn harmless(e: &wayland_client::backend::WaylandError) -> bool {
 }
 
 /// Asks WE to play the wallpaper in `t`'s window (opened, or reused).
-fn open_window(t: &mut Target) {
-    let (w, h) = (t.output.size.0.to_string(), t.output.size.1.to_string());
+/// The size WE renders a window at that no monitor shows (16:9; small
+/// enough to cost next to nothing).
+const SHRUNK: (u32, u32) = (160, 90);
+
+/// WE's window of `t`'s monitor, which no monitor shows from now on (the
+/// monitor plays a video in mpv, or shows another monitor's window): WE
+/// cannot close it (closing degrades WE, "Switching wallpapers never opens
+/// or closes windows") and kept rendering it at the monitor's size. Asked
+/// to open the same wallpaper again at [`SHRUNK`], WE renders it that small
+/// (resizing the window from the stage did not change WE's render size:
+/// Wine's Wayland window went on committing 1912x1046 buffers, 2026-11-29).
+/// It grows back when a monitor shows it again (`open_window`).
+fn shrink_window(t: &mut Target) {
+    if t.shrunk {
+        return;
+    }
+    let (w, h) = (SHRUNK.0.to_string(), SHRUNK.1.to_string());
     let file = we::wine_path(&t.want.project);
+    eprintln!(
+        "{}: window {} shown nowhere, rendered small",
+        t.output.name, t.title
+    );
+    t.shrunk = true;
+    we::control(&[
+        "-control",
+        "openWallpaper",
+        "-file",
+        &file,
+        "-playInWindow",
+        &t.title,
+        "-width",
+        &w,
+        "-height",
+        &h,
+    ]);
+}
+
+fn open_window(t: &mut Target) {
+    let grow = std::mem::take(&mut t.shrunk);
+    t.asked = true;
+    let (w, h) = (t.output.size.0.to_string(), t.output.size.1.to_string());
+    let mut file = we::wine_path(&t.want.project);
+    if grow {
+        // WE ignores a request for the wallpaper its window already shows
+        // (the size included: a shrunk window stayed 160x90). The same file
+        // under another spelling loads it again, at the monitor's size.
+        file = we::respelled(&file);
+    }
     eprintln!(
         "{}: asking Wallpaper Engine for window {}",
         t.output.name, t.title
@@ -982,6 +1163,7 @@ fn watchdog(
                     should_pause(&cfg.playback, c, battery)
                 }
             });
+            m.paused_seen |= m.paused;
         }
     }
     let locked = mode == Mode::Lock;
@@ -1027,6 +1209,25 @@ fn watchdog(
     let all = !we_needed || !we_playing;
     if we_on && freeze {
         we::set_paused(all);
+    }
+    // a desktop stage: the paused windows' hidden outputs stop rendering
+    if we_on && !freeze {
+        for (t, (_, group_paused)) in targets
+            .iter_mut()
+            .filter(|t| t.source.is_none())
+            .zip(&owners)
+        {
+            let rest = t.player.is_none() && !locked && *group_paused;
+            if rest != t.resting {
+                eprintln!(
+                    "{}: {} rendering its window",
+                    t.output.name,
+                    if rest { "stopped" } else { "resumed" }
+                );
+                stage.rest(&t.output, rest);
+                t.resting = rest;
+            }
+        }
     }
     // muted then too: WE's own `-control mute` does nothing (audio.rs), and
     // with a desktop stage WE is never stopped
@@ -1117,6 +1318,7 @@ mod tests {
             video_player: VideoPlayer::Mpv,
             wine_wayland: false,
             sandbox: true,
+            offline: false,
         };
         let is_video = |c: &Choice| c.project.starts_with("video");
         let outs = ["DP-1".to_string(), "HDMI-A-1".to_string()];

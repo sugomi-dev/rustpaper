@@ -306,6 +306,16 @@ impl Stage for Hyprland {
         }
     }
 
+    fn rest(&self, out: &Output, resting: bool) {
+        // the headless output's DPMS, like the idle daemon's on a real one
+        // (prepare turns it back on after a config reload)
+        dispatch(&format!(
+            "hl.dsp.dpms({{ action = '{}', monitor = '{}' }})",
+            if resting { "off" } else { "on" },
+            headless_name(&out.name)
+        ));
+    }
+
     fn tend(&self, out: &Output) -> bool {
         if self.reloaded.swap(false, Ordering::SeqCst) {
             eprintln!("hyprland: config reloaded, restoring the stage");

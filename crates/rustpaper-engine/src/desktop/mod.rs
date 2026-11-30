@@ -91,6 +91,12 @@ pub trait Stage {
     /// Repairs `out`'s arrangement (window on its hidden output, fullscreen,
     /// shown). Returns whether WE's window exists at all.
     fn tend(&self, out: &Output) -> bool;
+
+    /// Stops (`resting`) or resumes rendering `out`'s hidden output, so WE's
+    /// window there is no longer shown and WE slows down (a desktop stage
+    /// cannot SIGSTOP WE, docs/ENGINE.md "WE only when needed"). Called
+    /// when the Playback rules pause every monitor that window feeds.
+    fn rest(&self, _out: &Output, _resting: bool) {}
 }
 
 /// The adapter for the running session; `wl_outputs` (name, pixel size)

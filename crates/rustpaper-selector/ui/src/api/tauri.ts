@@ -77,6 +77,7 @@ export const api = {
   setupSteam: () => run("setup_steam"),
   setStage: (stage: StageChoice) => run("set_stage", { stage }),
   setSandbox: (enabled: boolean) => run("set_sandbox", { enabled }),
+  setOffline: (enabled: boolean) => run("set_offline", { enabled }),
   workshopQuery: (query: WorkshopQuery) => call(WorkshopPage, "workshop_query", { query }),
   workshopSubscribe: (id: string) => run("workshop_subscribe", { id }),
   workshopUnsubscribe: (id: string) => run("workshop_unsubscribe", { id }),

@@ -35,6 +35,22 @@
 //! window or mpv's, set by the engine; the other one's buffers go straight
 //! back to it, so a leftover WE window and mpv never alternate on screen.
 //!
+//! Explicit sync (`wp_linux_drm_syncobj_v1`) is offered when the GPU's
+//! render node can wait on syncobjs with an eventfd (`supports_syncobj_eventfd`,
+//! as Mutter checks). A commit with an acquire point is held back until the
+//! GPU signalled it (a blocker), so the buffer we forward is finished; its
+//! release point is signalled once the user's compositor released our use
+//! of it (or at once, for a buffer shown nowhere). Without it XWayland falls
+//! back to implicit sync, which NVIDIA's driver does not do across
+//! processes.
+//!
+//! A WE window no monitor shows (its monitor plays a video in mpv, or shows
+//! another monitor's window) cannot be closed (closing degrades WE,
+//! docs/ENGINE.md). The engine names those windows
+//! ([`PrivateStage::set_idle`]); their frames go straight back to WE. (The
+//! engine also has WE render them small: resizing the window from here did
+//! not change what WE renders, see main.rs `shrink_window`.)
+//!
 //! Runs on its own thread (calloop); talks to the main thread through
 //! channels plus a pipe the main loop polls.
 
@@ -47,6 +63,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
+use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::input::{Axis, AxisSource, ButtonState};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler, SeatState};
@@ -59,14 +76,20 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+use smithay::utils::DeviceFd;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
     with_states,
 };
+use smithay::wayland::compositor::{add_blocker, add_pre_commit_hook};
 use smithay::wayland::dmabuf::{
     DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
+};
+use smithay::wayland::drm_syncobj::{
+    DrmSyncPoint, DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState,
+    supports_syncobj_eventfd,
 };
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::shell::xdg::{
@@ -82,8 +105,8 @@ use smithay::xwayland::{
     X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler,
 };
 use smithay::{
-    delegate_compositor, delegate_dmabuf, delegate_output, delegate_seat, delegate_shm,
-    delegate_viewporter, delegate_xdg_shell, delegate_xwayland_shell,
+    delegate_compositor, delegate_dmabuf, delegate_drm_syncobj, delegate_output, delegate_seat,
+    delegate_shm, delegate_viewporter, delegate_xdg_shell, delegate_xwayland_shell,
 };
 
 use crate::desktop::{Output, Stage, window_title};
@@ -221,6 +244,8 @@ pub enum PointerInput {
 
 /// What the main thread sends the stage thread.
 enum ToStage {
+    /// The wallpaper windows (titles) no monitor shows now.
+    Idle(HashSet<String>),
     /// The user's compositor released buffer `key`: WE may reuse it.
     Release(u64),
     /// Pointer input over monitor `output`.
@@ -305,6 +330,12 @@ impl PrivateStage {
     /// The stage's Wayland socket name (relative to `XDG_RUNTIME_DIR`).
     pub fn wayland_socket(&self) -> &str {
         &self.socket
+    }
+
+    /// The wallpaper windows no monitor shows now: their frames are dropped
+    /// until one does.
+    pub fn set_idle(&self, titles: HashSet<String>) {
+        let _ = self.release.send(ToStage::Idle(titles));
     }
 
     /// Which window monitor `output` shows from now on.
@@ -474,12 +505,18 @@ struct State {
     /// WE's windows we know (to find the window of a committed surface).
     surfaces: Vec<X11Surface>,
     /// Client buffers handed to the main thread, until released.
-    held: HashMap<u64, WlBuffer>,
+    held: HashMap<u64, ClientBuffer>,
+    /// Explicit sync, when the GPU supports it.
+    syncobj: Option<DrmSyncobjState>,
+    /// A client used it (logged once).
+    explicit_sync_seen: bool,
     tx: mpsc::Sender<StageEvent>,
     wake: std::fs::File,
     windows: Arc<Mutex<HashSet<String>>>,
     feeds: Feeds,
     started: Instant,
+    /// Wallpaper windows no monitor shows (their frames are dropped).
+    idle: HashSet<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -576,11 +613,14 @@ fn run(
         layout,
         surfaces: Vec::new(),
         held: HashMap::new(),
+        syncobj: syncobj_state(&dh, host.main_device),
+        explicit_sync_seen: false,
         tx,
         wake,
         windows,
         feeds,
         started: Instant::now(),
+        idle: HashSet::new(),
     };
 
     let handle = event_loop.handle();
@@ -635,6 +675,7 @@ fn run(
             channel::Event::Msg(ToStage::Pointer(output, input)) => {
                 state.pointer_input(&output, input);
             }
+            channel::Event::Msg(ToStage::Idle(titles)) => state.set_idle(titles),
             channel::Event::Closed => {}
         })
         .map_err(|e| e.to_string())?;
@@ -705,6 +746,37 @@ impl State {
             .copied()
             .unwrap_or_default();
         feed.title(output) == title
+    }
+
+    /// The engine's new list of windows no monitor shows.
+    fn set_idle(&mut self, titles: HashSet<String>) {
+        if titles == self.idle {
+            return;
+        }
+        let shown_again: HashSet<String> = self.idle.difference(&titles).cloned().collect();
+        for t in titles.symmetric_difference(&self.idle) {
+            eprintln!(
+                "stage: {t} {}",
+                if titles.contains(t) {
+                    "is shown nowhere"
+                } else {
+                    "is shown again"
+                }
+            );
+        }
+        self.idle = titles;
+        // WE rendered it small meanwhile (main.rs shrink_window), and Wine's
+        // Wayland window left fullscreen for that: fullscreen again
+        let roots: Vec<WlSurface> = self
+            .toplevels
+            .iter()
+            .map(|t| t.wl_surface().clone())
+            .filter(|s| toplevel_title(s).is_some_and(|t| shown_again.contains(&t)))
+            .collect();
+        for root in roots {
+            self.placed.remove(&root);
+            self.place_toplevel(&root);
+        }
     }
 
     /// Places a wallpaper window on its monitor (and records it), or leaves
@@ -896,11 +968,62 @@ impl CompositorHandler for State {
             .compositor
     }
 
+    /// With explicit sync: a commit whose buffer the GPU is still writing
+    /// waits for its acquire point.
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            if state.syncobj.is_none() {
+                return;
+            }
+            let acquire = with_states(surface, |states| {
+                states
+                    .cached_state
+                    .get::<DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .clone()
+            });
+            let Some(point) = acquire else { return };
+            let Some(client) = surface.client() else {
+                return;
+            };
+            if !state.explicit_sync_seen {
+                state.explicit_sync_seen = true;
+                eprintln!("stage: a client commits with explicit sync");
+            }
+            match point.generate_blocker() {
+                Ok((blocker, source)) => {
+                    let inserted = state.handle.insert_source(source, move |_, _, st| {
+                        let dh = st.dh.clone();
+                        st.client_compositor_state(&client).blocker_cleared(st, &dh);
+                        Ok(())
+                    });
+                    if inserted.is_ok() {
+                        add_blocker(surface, blocker);
+                    }
+                }
+                Err(e) => eprintln!("stage: acquire point: {e}"),
+            }
+        });
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
-        let (buffer, callbacks) = with_states(surface, |states| {
+        let (buffer, callbacks, release_point) = with_states(surface, |states| {
             let mut attrs = states.cached_state.get::<SurfaceAttributes>();
             let cur = attrs.current();
-            (cur.buffer.take(), std::mem::take(&mut cur.frame_callbacks))
+            // ours to signal (smithay would signal it when the next commit
+            // replaces it, which can be before the user's compositor let go)
+            let release = states
+                .cached_state
+                .get::<DrmSyncobjCachedState>()
+                .current()
+                .release_point
+                .take();
+            (
+                cur.buffer.take(),
+                std::mem::take(&mut cur.frame_callbacks),
+                release,
+            )
         });
         // pacing is WE's own (its FPS setting): answer frame callbacks now
         let now = self.started.elapsed().as_millis() as u32;
@@ -917,16 +1040,30 @@ impl CompositorHandler for State {
             self.place_toplevel(&wayland_root(surface));
         }
         let Some(BufferAssignment::NewBuffer(buffer)) = buffer else {
+            if let Some(p) = release_point {
+                let _ = p.signal();
+            }
             return;
+        };
+        let buffer = ClientBuffer {
+            buffer,
+            release_points: release_point.into_iter().collect(),
         };
         let Some((output, title)) = self.output_of_surface(surface) else {
             // WE's UI, dialogs: shown nowhere
             buffer.release();
             return;
         };
-        if !self.is_shown(&output, &title) {
+        if !self.is_shown(&output, &title) || self.idle.contains(&title) {
             // the other feed of this monitor (a leftover WE window while mpv
-            // plays, or the reverse): shown nowhere
+            // plays, or the reverse), or a window no monitor shows
+            if self.idle.contains(&title) {
+                let size = get_dmabuf(&buffer)
+                    .ok()
+                    .map(|d| (d.width(), d.height()))
+                    .unwrap_or_default();
+                self.note(&output, surface, "idle", size);
+            }
             buffer.release();
             return;
         }
@@ -985,7 +1122,13 @@ impl CompositorHandler for State {
                 modifier: u64::from(format.modifier),
                 planes,
             };
-            self.held.insert(key, buffer);
+            match self.held.get_mut(&key) {
+                // committed again while the user's compositor still has it
+                Some(held) => held.release_points.extend(buffer.release_points),
+                None => {
+                    self.held.insert(key, buffer);
+                }
+            }
             self.send(StageEvent::Frame(Frame {
                 output,
                 key,
@@ -1022,6 +1165,82 @@ impl CompositorHandler for State {
                 },
             }));
         }
+    }
+}
+
+/// A client's buffer and, with explicit sync, the points to signal once we
+/// are done with it. A client with explicit sync may commit a buffer again
+/// before we released it (it waits on release points, not on
+/// `wl_buffer.release`): each commit's point is kept, or a lost one leaves
+/// the client waiting forever (mpv's Vulkan swapchain froze that way).
+struct ClientBuffer {
+    buffer: WlBuffer,
+    release_points: Vec<DrmSyncPoint>,
+}
+
+impl std::ops::Deref for ClientBuffer {
+    type Target = WlBuffer;
+    fn deref(&self) -> &WlBuffer {
+        &self.buffer
+    }
+}
+
+impl ClientBuffer {
+    /// Gives the buffer back to the client.
+    fn release(&self) {
+        self.buffer.release();
+        for p in &self.release_points {
+            if let Err(e) = p.signal() {
+                eprintln!("stage: release point: {e}");
+            }
+        }
+    }
+}
+
+/// The render node of `dev` (the GPU the user's compositor renders with):
+/// a primary node (`cardN`) is mapped to its `renderD` sibling.
+fn render_node(dev: u64) -> Option<PathBuf> {
+    let (major, minor) = (
+        libc::major(dev as libc::dev_t),
+        libc::minor(dev as libc::dev_t),
+    );
+    let drm = PathBuf::from(format!("/sys/dev/char/{major}:{minor}/device/drm"));
+    std::fs::read_dir(drm)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .find(|n| n.starts_with("renderD"))
+        .map(|n| PathBuf::from("/dev/dri").join(n))
+}
+
+/// The explicit sync global, when `dev`'s render node can wait on
+/// syncobjs; None otherwise (XWayland then uses implicit sync).
+fn syncobj_state(dh: &DisplayHandle, dev: u64) -> Option<DrmSyncobjState> {
+    if dev == 0 || std::env::var_os("RUSTPAPER_NO_EXPLICIT_SYNC").is_some() {
+        return None;
+    }
+    let node = render_node(dev)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&node)
+        .map_err(|e| eprintln!("stage: {}: {e}", node.display()))
+        .ok()?;
+    let device = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+    if !supports_syncobj_eventfd(&device) {
+        eprintln!(
+            "stage: {} cannot wait on syncobjs: no explicit sync",
+            node.display()
+        );
+        return None;
+    }
+    eprintln!("stage: explicit sync through {}", node.display());
+    Some(DrmSyncobjState::new::<State>(dh, device))
+}
+
+impl DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.syncobj.as_mut()
     }
 }
 
@@ -1204,6 +1423,16 @@ impl XdgShellHandler for State {
         self.toplevels.push(surface);
     }
 
+    /// A wallpaper window stays fullscreen on its monitor (Wine asks to leave
+    /// fullscreen when WE resizes its window): told so again.
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        let root = surface.wl_surface().clone();
+        if toplevel_title(&root).is_some_and(|t| !self.idle.contains(&t)) {
+            self.placed.remove(&root);
+            self.place_toplevel(&root);
+        }
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.placed.remove(surface.wl_surface());
         self.toplevels.retain(|t| t != &surface);
@@ -1258,6 +1487,7 @@ impl ClientData for OtherClient {
 impl smithay::wayland::output::OutputHandler for State {}
 
 delegate_compositor!(State);
+delegate_drm_syncobj!(State);
 delegate_shm!(State);
 delegate_dmabuf!(State);
 delegate_output!(State);

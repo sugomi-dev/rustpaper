@@ -20,7 +20,8 @@
 
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -40,6 +41,10 @@ use wayland_client::protocol::{
     wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::{self, Capability, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
@@ -55,6 +60,10 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 };
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
+use wayland_protocols_wlr::output_power_management::v1::client::{
+    zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+    zwlr_output_power_v1::{self, ZwlrOutputPowerV1},
 };
 use xkbcommon::xkb;
 
@@ -82,6 +91,12 @@ const FINGER_GIVE_UP: u32 = 5;
 const FINGER_MISS_PAUSE: Duration = Duration::from_millis(1500);
 /// What the panel says while the fingerprint is armed.
 const FINGER_HINT: &str = "Or touch the fingerprint reader";
+/// How often a running attempt checks whether the reader should rest.
+const FINGER_POLL: Duration = Duration::from_millis(200);
+/// How often a resting reader checks whether it may go on.
+const FINGER_REST_CHECK: Duration = Duration::from_millis(500);
+/// How often logind is asked about the lid.
+const LID_CHECK: Duration = Duration::from_secs(1);
 
 /// What the fingerprint thread reports.
 enum Finger {
@@ -90,6 +105,8 @@ enum Finger {
     Matched,
     /// The reader is unavailable: the panel stops mentioning it.
     GaveUp,
+    /// The reader rests (lid closed, displays off): not mentioned meanwhile.
+    Resting,
 }
 
 /// Key repeat, client-side as Wayland wants it: after `delay` a held key
@@ -224,8 +241,14 @@ struct Out {
     configured: bool,
     live: Vec<LiveBuf>,
     showing_live: bool,
-    /// Where the panel sits on the lock surface (logical pixels).
-    panel_at: (i32, i32),
+    /// Where the panel sits on the lock surface (logical pixels); None
+    /// while it shows on another monitor.
+    panel_at: Option<(i32, i32)>,
+    /// The compositor blurs what is behind the panel (its card).
+    blur: Option<ExtBackgroundEffectSurfaceV1>,
+    /// The display's power (wlr-output-power-management), on until told.
+    dpms: Option<ZwlrOutputPowerV1>,
+    powered: bool,
 }
 
 /// The still picture: an shm buffer at the image's size, cropped to each
@@ -287,6 +310,14 @@ struct State {
     power_armed: Option<(usize, Instant)>,
     /// A power button confirmed: the loop carries it out.
     power_go: Option<power::Action>,
+    /// The monitor showing the panel (wl_output global): where the keyboard
+    /// focus started, then where the pointer last went. Others show only
+    /// the wallpaper.
+    panel_on: Option<u32>,
+    /// ext-background-effect, and whether it can blur.
+    background_effect: Option<ExtBackgroundEffectManagerV1>,
+    can_blur: bool,
+    output_power: Option<ZwlrOutputPowerManagerV1>,
 }
 
 pub struct Options {
@@ -353,6 +384,10 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
         power_hover: None,
         power_armed: None,
         power_go: None,
+        panel_on: None,
+        background_effect: globals.bind(&qh, 1..=1, ()).ok(),
+        can_blur: false,
+        output_power: globals.bind(&qh, 1..=1, ()).ok(),
     };
     for g in globals.contents().clone_list() {
         if g.interface == WlOutput::interface().name {
@@ -377,6 +412,9 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
     if st.feed.is_some() {
         eprintln!("lock: showing the live wallpaper");
     }
+    if st.can_blur {
+        eprintln!("lock: the compositor blurs the wallpaper behind the panel");
+    }
 
     st.lock = Some(st.lock_mgr.lock(&qh, ()));
     for i in 0..st.outputs.len() {
@@ -390,6 +428,8 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
     let finger_wake = wake_w.try_clone().map_err(|e| e.to_string())?;
     let (finger_tx, from_finger) = mpsc::channel::<Finger>();
     let mut finger_service = opts.fingerprint_service.clone();
+    // every display off (the fingerprint rests meanwhile)
+    let screens_off = Arc::new(AtomicBool::new(false));
     let service = opts.pam_service.clone();
     std::thread::spawn(move || {
         for mut password in pam_rx {
@@ -430,8 +470,10 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
             st.finger = Some(FINGER_HINT.into());
             st.panel_dirty = true;
             let (tx, wake) = (finger_tx.clone(), finger_wake.try_clone().ok());
-            std::thread::spawn(move || fingerprint_loop(&service, &tx, wake));
+            let off = screens_off.clone();
+            std::thread::spawn(move || fingerprint_loop(&service, &tx, wake, &off));
         }
+        screens_off.store(st.screens_off(), Ordering::Relaxed);
         if let Some(action) = st.power_go.take() {
             eprintln!("lock: {action:?}");
             std::thread::spawn(move || {
@@ -545,7 +587,7 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
                         return Ok(());
                     }
                     Finger::Message(m) => st.finger = Some(m),
-                    Finger::GaveUp => st.finger = None,
+                    Finger::GaveUp | Finger::Resting => st.finger = None,
                 }
                 st.panel_dirty = true;
             }
@@ -554,10 +596,23 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
 }
 
 /// The fingerprint thread: pam_fprintd attempts, one after another, until a
-/// finger matches. Each reports its messages to the panel. Attempts that end
-/// at once ([`FINGER_FAST`]) back off, and enough of them in a row end the
-/// loop (the reader is gone).
-fn fingerprint_loop(service: &str, tx: &mpsc::Sender<Finger>, wake: Option<OwnedFd>) {
+/// finger matches. Each attempt is a `rustpaper lock --fingerprint` process
+/// (mod.rs) whose messages go to the panel. Attempts that end at once
+/// ([`FINGER_FAST`]) back off, and enough of them in a row end the loop (the
+/// reader is gone).
+///
+/// The reader rests while it cannot be touched or seen: with the laptop's lid
+/// closed (an external monitor in use, the reader under the lid; pam_fprintd
+/// would wait out its timeout on every attempt, which is why Omarchy gates
+/// its stacks with `omarchy-hw-laptop-closed`) and while every display is
+/// off (`screens_off`, the displays' power from the compositor). A running
+/// attempt is stopped then, and the next one starts once both are back.
+fn fingerprint_loop(
+    service: &str,
+    tx: &mpsc::Sender<Finger>,
+    wake: Option<OwnedFd>,
+    screens_off: &AtomicBool,
+) {
     let send = |f: Finger| {
         let ok = tx.send(f).is_ok();
         if let Some(w) = &wake {
@@ -566,18 +621,44 @@ fn fingerprint_loop(service: &str, tx: &mpsc::Sender<Finger>, wake: Option<Owned
         }
         ok
     };
+    let lid = Lid::new();
+    let rest = || {
+        if screens_off.load(Ordering::Relaxed) {
+            Some("the displays are off")
+        } else if lid.closed() {
+            Some("the lid is closed")
+        } else {
+            None
+        }
+    };
     let mut fast: u32 = 0;
+    let mut resting = false;
     loop {
+        if let Some(why) = rest() {
+            if !resting {
+                resting = true;
+                eprintln!("lock: fingerprint paused: {why}");
+                if !send(Finger::Resting) {
+                    return;
+                }
+            }
+            std::thread::sleep(FINGER_REST_CHECK);
+            continue;
+        }
+        if resting {
+            resting = false;
+            eprintln!("lock: fingerprint resumed");
+            send(Finger::Message(FINGER_HINT.into()));
+        }
         let started = Instant::now();
-        let r = super::pam::authenticate_fingerprint(service, &mut |m| {
-            send(Finger::Message(m.to_string()));
-        });
-        match r {
-            Ok(()) => {
+        match fingerprint_attempt(service, &send, &rest) {
+            Attempt::Matched => {
                 send(Finger::Matched);
                 return;
             }
-            Err(e) => eprintln!("lock: fingerprint: {e}"),
+            // not the reader's fault: no backoff
+            Attempt::Stopped => continue,
+            Attempt::Failed => {}
         }
         if started.elapsed() < FINGER_FAST {
             fast += 1;
@@ -597,6 +678,124 @@ fn fingerprint_loop(service: &str, tx: &mpsc::Sender<Finger>, wake: Option<Owned
         } else {
             FINGER_MISS_PAUSE
         });
+    }
+}
+
+enum Attempt {
+    Matched,
+    Failed,
+    /// Stopped by us (the reader rests).
+    Stopped,
+}
+
+/// One fingerprint attempt in its own process; stopped (killed) as soon as
+/// `rest` says the reader should rest.
+fn fingerprint_attempt(
+    service: &str,
+    send: &dyn Fn(Finger) -> bool,
+    rest: &dyn Fn() -> Option<&'static str>,
+) -> Attempt {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+    // /proc/self/exe: this very binary, even when an update replaced the file
+    let mut cmd = std::process::Command::new("/proc/self/exe");
+    cmd.args(["lock", "--fingerprint", service])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped());
+    // SAFETY: only prctl between fork and exec: the attempt dies with the
+    // lock (an unlock by password, a crash), which frees the reader.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("lock: fingerprint: {e}");
+            return Attempt::Failed;
+        }
+    };
+    let (line_tx, lines) = mpsc::channel::<String>();
+    let reader = child.stdout.take().map(|out| {
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    let forward = || {
+        while let Ok(m) = lines.try_recv() {
+            send(Finger::Message(m));
+        }
+    };
+    let outcome = loop {
+        forward();
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break Attempt::Matched,
+            Ok(Some(_)) | Err(_) => break Attempt::Failed,
+            Ok(None) => {}
+        }
+        if rest().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Attempt::Stopped;
+        }
+        std::thread::sleep(FINGER_POLL);
+    };
+    // its last messages (the reader thread ends at the pipe's EOF)
+    if let Some(r) = reader {
+        let _ = r.join();
+    }
+    if !matches!(outcome, Attempt::Stopped) {
+        forward();
+    }
+    outcome
+}
+
+/// The laptop's lid, from logind (`LidClosed`; false without a lid). Debug
+/// builds take `RUSTPAPER_LOCK_LID=<file>` instead, for nested tests: the lid
+/// is closed while that file exists.
+struct Lid {
+    conn: Option<dbus::blocking::Connection>,
+    /// The last answer and when it was asked (logind is asked at most every
+    /// [`LID_CHECK`]).
+    last: std::cell::Cell<(bool, Option<Instant>)>,
+}
+
+impl Lid {
+    fn new() -> Self {
+        Lid {
+            conn: dbus::blocking::Connection::new_system().ok(),
+            last: std::cell::Cell::new((false, None)),
+        }
+    }
+
+    fn closed(&self) -> bool {
+        if cfg!(debug_assertions)
+            && let Some(file) = std::env::var_os("RUSTPAPER_LOCK_LID")
+        {
+            return std::path::Path::new(&file).exists();
+        }
+        let (closed, at) = self.last.get();
+        if at.is_some_and(|t| t.elapsed() < LID_CHECK) {
+            return closed;
+        }
+        use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+        let closed = self.conn.as_ref().is_some_and(|c| {
+            c.with_proxy(
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                Duration::from_secs(2),
+            )
+            .get::<bool>("org.freedesktop.login1.Manager", "LidClosed")
+            .unwrap_or(false)
+        });
+        self.last.set((closed, Some(Instant::now())));
+        closed
     }
 }
 
@@ -685,7 +884,6 @@ impl State {
         let output: WlOutput = registry.bind(name, version.min(4), qh, name);
         self.outputs.push(Out {
             global: name,
-            output,
             name: String::new(),
             mode: (0, 0),
             surface: None,
@@ -697,8 +895,43 @@ impl State {
             configured: false,
             live: Vec::new(),
             showing_live: false,
-            panel_at: (0, 0),
+            panel_at: None,
+            blur: None,
+            dpms: self
+                .output_power
+                .as_ref()
+                .map(|m| m.get_output_power(&output, qh, name)),
+            powered: true,
+            output,
         });
+    }
+
+    /// Every display is off (the idle daemon's DPMS); false with none known.
+    fn screens_off(&self) -> bool {
+        !self.outputs.is_empty() && self.outputs.iter().all(|o| !o.powered)
+    }
+
+    /// The monitor that shows the panel: the chosen one while it exists,
+    /// else the first.
+    fn panel_output(&self) -> Option<u32> {
+        self.panel_on
+            .filter(|g| self.outputs.iter().any(|o| o.global == *g))
+            .or_else(|| self.outputs.first().map(|o| o.global))
+    }
+
+    /// Moves the panel to the monitor showing `surface` (a lock surface or
+    /// its dim layer).
+    fn panel_to(&mut self, surface: &WlSurface) {
+        let Some(o) = self.outputs.iter().find(|o| {
+            o.surface.as_ref() == Some(surface)
+                || o.dim.as_ref().is_some_and(|(s, _, _)| s == surface)
+        }) else {
+            return;
+        };
+        if self.panel_output() != Some(o.global) {
+            self.panel_on = Some(o.global);
+            self.panel_dirty = true;
+        }
     }
 
     fn create_lock_surface(&mut self, qh: &QueueHandle<Self>, i: usize) {
@@ -725,6 +958,20 @@ impl State {
         };
         let dim = sub();
         let panel = sub();
+        // the card behind the panel: the compositor blurs the wallpaper
+        // under it (cheap there; a CPU blur of a live 4K frame is not)
+        if self.can_blur
+            && let Some(m) = &self.background_effect
+        {
+            let effect = m.get_background_effect(&panel.0, qh, ());
+            let region: WlRegion = self.compositor.create_region(qh, ());
+            for (x, y, w, h) in ui::card_region() {
+                region.add(x, y, w, h);
+            }
+            effect.set_blur_region(Some(&region));
+            region.destroy();
+            o.blur = Some(effect);
+        }
         o.surface = Some(surface);
         o.lock_surface = Some(lock_surface);
         o.viewport = Some(viewport);
@@ -815,6 +1062,7 @@ impl State {
     }
 
     fn draw_panel(&mut self, qh: &QueueHandle<Self>, i: usize) {
+        let here = self.panel_output() == Some(self.outputs[i].global);
         let o = &self.outputs[i];
         if !o.configured || o.size.0 == 0 {
             return;
@@ -822,6 +1070,17 @@ impl State {
         let Some((ps, sub, pvp)) = &o.panel else {
             return;
         };
+        if !here {
+            if o.panel_at.is_some() {
+                ps.attach(None, 0, 0);
+                ps.commit();
+                if let Some(s) = &o.surface {
+                    s.commit();
+                }
+                self.outputs[i].panel_at = None;
+            }
+            return;
+        }
         // pixels per logical pixel (fractional scaling included)
         let scale = if o.mode.0 > 0 {
             o.mode.0 as f32 / o.size.0 as f32
@@ -849,6 +1108,7 @@ impl State {
             user: self.user.as_deref(),
             fingerprint: self.finger.as_deref(),
             buttons: &buttons,
+            card: o.blur.is_some(),
         };
         let Some(pm) = self.panel.draw(&state, scale) else {
             return;
@@ -872,7 +1132,7 @@ impl State {
         if let Some(s) = &o.surface {
             s.commit();
         }
-        self.outputs[i].panel_at = (x, y.max(0));
+        self.outputs[i].panel_at = Some((x, y.max(0)));
     }
 
     fn read_feed(&mut self, qh: &QueueHandle<Self>) {
@@ -1090,6 +1350,13 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
             wl_registry::Event::GlobalRemove { name } => {
                 if let Some(pos) = st.outputs.iter().position(|o| o.global == name) {
                     let o = st.outputs.remove(pos);
+                    if let Some(p) = o.dpms {
+                        p.destroy();
+                    }
+                    if let Some(b) = o.blur {
+                        b.destroy();
+                    }
+                    st.panel_dirty = true;
                     if let Some(ls) = o.lock_surface {
                         ls.destroy();
                     }
@@ -1242,7 +1509,8 @@ impl State {
             o.surface.as_ref() == Some(surface)
                 || o.dim.as_ref().is_some_and(|(s, _, _)| s == surface)
         })?;
-        let (px, py) = (x - f64::from(o.panel_at.0), y - f64::from(o.panel_at.1));
+        let (ax, ay) = o.panel_at?;
+        let (px, py) = (x - f64::from(ax), y - f64::from(ay));
         let (w, h) = ui::PANEL;
         (px >= 0.0 && py >= 0.0 && px < f64::from(w) && py < f64::from(h)).then_some((px, py))
     }
@@ -1306,6 +1574,7 @@ impl Dispatch<WlPointer, ()> for State {
                 }
                 st.pointer_on = st.wallpaper_of(&surface);
                 st.pointer_surface = Some(surface.clone());
+                st.panel_to(&surface);
                 let panel = st.over_panel(&surface, surface_x, surface_y);
                 if std::env::var_os("RUSTPAPER_DEBUG_POINTER").is_some() {
                     eprintln!(
@@ -1425,6 +1694,11 @@ impl Dispatch<WlKeyboard, ()> for State {
                 ..
             } => st.repeat.release(key),
             wl_keyboard::Event::RepeatInfo { rate, delay } => st.repeat.set(rate, delay),
+            // the first focus places the panel (the compositor's focused
+            // monitor); after that it follows the pointer
+            wl_keyboard::Event::Enter { surface, .. } if st.panel_on.is_none() => {
+                st.panel_to(&surface)
+            }
             wl_keyboard::Event::Leave { .. } => st.repeat.held = None,
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
@@ -1474,7 +1748,54 @@ impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {
     }
 }
 
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for State {
+    fn event(
+        st: &mut Self,
+        _: &ExtBackgroundEffectManagerV1,
+        e: ext_background_effect_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_background_effect_manager_v1::Event::Capabilities {
+            flags: WEnum::Value(f),
+        } = e
+        {
+            st.can_blur = f.contains(Capability::Blur);
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputPowerV1, u32> for State {
+    fn event(
+        st: &mut Self,
+        power: &ZwlrOutputPowerV1,
+        e: zwlr_output_power_v1::Event,
+        global: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(o) = st.outputs.iter_mut().find(|o| o.global == *global) else {
+            return;
+        };
+        match e {
+            zwlr_output_power_v1::Event::Mode { mode } => {
+                o.powered = mode != WEnum::Value(zwlr_output_power_v1::Mode::Off);
+            }
+            // another client controls it, or it went away: count it as on
+            zwlr_output_power_v1::Event::Failed => {
+                o.powered = true;
+                power.destroy();
+                o.dpms = None;
+            }
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore ExtBackgroundEffectSurfaceV1);
+delegate_noop!(State: ignore ZwlrOutputPowerManagerV1);
 delegate_noop!(State: WpCursorShapeManagerV1);
 delegate_noop!(State: WpCursorShapeDeviceV1);
 delegate_noop!(State: ignore WlSubcompositor);
