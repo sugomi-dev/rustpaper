@@ -48,6 +48,13 @@ pub trait LockAdapter {
     /// The PAM service the password is checked with.
     fn pam_service(&self) -> String;
 
+    /// The PAM service for fingerprint unlock, tried alongside the password
+    /// (None: password only). The default: the packaged
+    /// `rustpaper-lock-fingerprint`, when a finger is enrolled.
+    fn fingerprint_service(&self) -> Option<String> {
+        fingerprint_service_if_enrolled("rustpaper-lock-fingerprint")
+    }
+
     /// How the panel looks.
     fn theme(&self) -> Theme {
         Theme::default()
@@ -109,6 +116,41 @@ pub fn detect() -> Box<dyn LockAdapter> {
 }
 
 // ---- shared by the adapters ------------------------------------------------
+
+/// `service` when its PAM file exists and fprintd has a finger enrolled for
+/// the user: without one, pam_fprintd fails at once ("no enrolled prints")
+/// and the panel would only show that. Debug builds also look in
+/// `RUSTPAPER_LOCK_PAM_CONFDIR` and take `RUSTPAPER_LOCK_FINGERPRINT=1` for
+/// enrolled (tests with pam_permit / pam_deny).
+pub(super) fn fingerprint_service_if_enrolled(service: &str) -> Option<String> {
+    let test = cfg!(debug_assertions);
+    let confdir = test
+        .then(|| std::env::var_os("RUSTPAPER_LOCK_PAM_CONFDIR"))
+        .flatten()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/pam.d"));
+    if !confdir.join(service).is_file() {
+        return None;
+    }
+    let enrolled = if test && std::env::var_os("RUSTPAPER_LOCK_FINGERPRINT").is_some() {
+        true
+    } else {
+        let user = super::pam::current_user()?;
+        let out = std::process::Command::new("fprintd-list")
+            .arg(&user)
+            .env("LC_ALL", "C")
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        lists_a_finger(&String::from_utf8_lossy(&out.stdout))
+    };
+    enrolled.then(|| service.to_string())
+}
+
+/// `fprintd-list <user>` names at least one enrolled finger (" - #0: ...").
+fn lists_a_finger(out: &str) -> bool {
+    out.lines().any(|l| l.trim_start().starts_with("- #"))
+}
 
 pub(super) fn config_home() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -234,6 +276,16 @@ pub(super) fn has_block(text: &str, start: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enrolled_fingers_are_listed() {
+        let yes = "Using device /net/reactivated/Fprint/Device/0\nFingerprints for user vini on Goodix (press):\n - #0: right-index-finger\n";
+        assert!(lists_a_finger(yes));
+        assert!(!lists_a_finger(
+            "Using device /x\nUser vini has no fingers enrolled for Goodix."
+        ));
+        assert!(!lists_a_finger("No devices available"));
+    }
 
     #[test]
     fn blocks_are_added_replaced_and_removed() {

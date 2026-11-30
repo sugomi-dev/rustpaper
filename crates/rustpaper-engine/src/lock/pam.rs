@@ -7,6 +7,12 @@
 //! service comes from the lock adapter (lock/adapter.rs): Omarchy's
 //! `omarchy-lock-password` keeps its faillock policy, elsewhere the packaged
 //! `rustpaper-lock`.
+//!
+//! The fingerprint ([`authenticate_fingerprint`]) is a conversation without
+//! a password: pam_fprintd only sends messages ("Place your finger...",
+//! "Failed to match fingerprint"), handed to the panel as they come. A
+//! stack that asks for a password there gets no answer (the conversation
+//! fails), so the fingerprint never consumes what the password field is for.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -73,8 +79,11 @@ const PAM_TEXT_INFO: c_int = 4;
 const PAM_REFRESH_CRED: c_int = 0x0010;
 
 struct Conversation<'a> {
-    password: &'a CStr,
+    /// None: prompts are refused (the fingerprint).
+    password: Option<&'a CStr>,
     messages: Vec<String>,
+    /// Each message as it arrives.
+    on_message: &'a mut dyn FnMut(&str),
 }
 
 /// Answers PAM's prompts (called by libpam, on the authenticating thread).
@@ -110,8 +119,13 @@ unsafe extern "C" fn converse(
         };
         match m.msg_style {
             PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON => {
+                let Some(password) = conv.password else {
+                    // SAFETY: as below.
+                    unsafe { free_responses(out, i) };
+                    return PAM_CONV_ERR;
+                };
                 // SAFETY: strdup of our NUL-terminated password; freed by libpam.
-                let answer = unsafe { libc::strdup(conv.password.as_ptr()) };
+                let answer = unsafe { libc::strdup(password.as_ptr()) };
                 if answer.is_null() {
                     // SAFETY: free what was allocated so far, then the array.
                     unsafe { free_responses(out, i) };
@@ -122,6 +136,7 @@ unsafe extern "C" fn converse(
             }
             PAM_ERROR_MSG | PAM_TEXT_INFO => {
                 if !text.is_empty() {
+                    (conv.on_message)(&text);
                     conv.messages.push(text);
                 }
             }
@@ -171,13 +186,36 @@ pub fn current_user() -> Option<String> {
 /// Blocking (PAM sleeps after a failure): run it off the UI thread. Err
 /// carries what to show (PAM's own message when it gave one).
 pub fn authenticate(service: &str, password: &[u8]) -> Result<(), String> {
+    let password = CString::new(password).map_err(|_| "the password contains a NUL")?;
+    let r = converse_with(service, Some(&password), &mut |_| {});
+    // the CString's bytes: overwrite before they are freed
+    let mut bytes = password.into_bytes_with_nul();
+    bytes.fill(0);
+    r
+}
+
+/// Checks the current user's fingerprint with PAM service `service`
+/// (pam_fprintd): blocks until a finger matched, failed to, or the reader
+/// timed out. `on_message` gets PAM's messages as they come.
+pub fn authenticate_fingerprint(
+    service: &str,
+    on_message: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    converse_with(service, None, on_message)
+}
+
+fn converse_with(
+    service: &str,
+    password: Option<&CStr>,
+    on_message: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let user = current_user().ok_or("unknown user")?;
     let user = CString::new(user).map_err(|_| "bad user name")?;
     let service = CString::new(service).map_err(|_| "bad PAM service")?;
-    let password = CString::new(password).map_err(|_| "the password contains a NUL")?;
     let mut conv_data = Conversation {
-        password: &password,
+        password,
         messages: Vec::new(),
+        on_message,
     };
     let conv = PamConv {
         conv: converse,
@@ -232,9 +270,6 @@ pub fn authenticate(service: &str, password: &[u8]) -> Result<(), String> {
     });
     // SAFETY: ends the handle from pam_start.
     unsafe { pam_end(pamh, rc) };
-    // the CString's bytes: overwrite before they are freed
-    let mut bytes = password.into_bytes_with_nul();
-    bytes.fill(0);
     match error {
         None => Ok(()),
         Some(e) => Err(e),
@@ -264,6 +299,15 @@ mod tests {
         unsafe { std::env::set_var("RUSTPAPER_LOCK_PAM_CONFDIR", &dir) };
         assert_eq!(authenticate("rp-permit", b"anything"), Ok(()));
         assert!(authenticate("rp-deny", b"anything").is_err());
+        // no password to give: a stack that asks for one fails
+        std::fs::write(
+            dir.join("rp-asks"),
+            "auth required pam_unix.so\naccount required pam_permit.so\n",
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        assert!(authenticate_fingerprint("rp-asks", &mut |m| seen.push(m.to_string())).is_err());
+        assert_eq!(authenticate_fingerprint("rp-permit", &mut |_| {}), Ok(()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

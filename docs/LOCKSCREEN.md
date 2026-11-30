@@ -31,11 +31,16 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
 - **The lock** (`lock/screen.rs`): one lock surface per monitor (monitors
   plugged in while locked get one too) with three layers: the wallpaper,
   a dim layer (a 1x1 buffer scaled by `wp_viewport`, so the panel reads on
-  any wallpaper) and the panel (`lock/ui.rs`: clock, date, password field,
-  status; drawn on the CPU with tiny-skia and ab_glyph into a small shm
-  buffer, only when it changes).
+  any wallpaper) and the panel (`lock/ui.rs`: clock, date, password field
+  with the user's name, status, the fingerprint's line, power buttons;
+  drawn on the CPU with tiny-skia and ab_glyph into a small shm buffer,
+  only when it changes).
 - **The frames** (`lock/feed.rs`): the engine sends the private stage's
-  dmabufs over a Unix seqpacket socket with `SCM_RIGHTS`. Each buffer's
+  dmabufs (WE's own buffers) over a Unix seqpacket socket with
+  `SCM_RIGHTS`; with a desktop stage, the mirror's capture buffers of WE's
+  windows instead (GBM dmabufs, keys with the top bit set). A capture
+  buffer the lock holds is not captured into again until the lock
+  releases it. Each buffer's
   fds cross once per monitor; later frames of the same buffer carry only
   its key. Releases name the monitor: one WE buffer can show on several
   monitors (docs/ENGINE.md, "One render per wallpaper"). The
@@ -47,8 +52,8 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   the engine loads it into WE's windows and gives each monitor its desktop
   wallpaper back on unlock (docs/ENGINE.md, "What each monitor shows").
   WE needs 1-3 s to load it: until then the lock shows the desktop's.
-- **Fallbacks:** with no engine (or the desktop stage, whose buffers are
-  the compositor's), the lock wallpaper's preview image, cropped to cover;
+- **Fallbacks:** with no engine (or no frame yet), the lock wallpaper's
+  preview image, cropped to cover;
   then the adapter's picture (Omarchy: the theme background); then the
   theme's background color. If the engine goes away mid-lock, its last
   frame stays and the lock reconnects when an engine comes back.
@@ -57,7 +62,9 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   monitor, and its buttons and scrolls back over the same socket
   (`pointer` messages); the engine hands them to WE's window like the
   desktop's (docs/ENGINE.md, "Pointer"), so wallpapers that follow the
-  cursor do here too. Over the panel nothing is sent. Only the pointer:
+  cursor do here too. Over the panel nothing is sent (the subsurfaces take
+  no input: the lock surface's coordinates are tested against the panel's
+  place; entering it is a `leave` for the wallpaper). Only the pointer:
   the keyboard types the password and never leaves the lock. The cursor is
   the desktop's default (`cursor-shape-v1`). Verified on the real session
   (the user locked it): 十二时辰-SYKM 3496849678's sundial followed the
@@ -70,6 +77,21 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   every hidden prompt answered with the typed password; the password is
   zeroed after use. PAM runs on its own thread (it sleeps after a wrong
   password), so typing and drawing never block.
+- **Fingerprint**: when the adapter has a fingerprint service
+  (`fingerprint_service`: Omarchy's `omarchy-lock-fingerprint`, else the
+  packaged `rustpaper-lock-fingerprint`, `auth required pam_fprintd.so`)
+  and `fprintd-list` names an enrolled finger, a second thread runs that
+  service once the session is locked, attempt after attempt, beside the
+  password; either unlocks. That conversation has no password to give: a
+  stack that prompts for one fails, so the fingerprint never takes what the
+  field is for. pam_fprintd's messages ("Place your finger...", "Failed to
+  match fingerprint") show under the field. Attempts that end within 3 s
+  never reached a finger (reader busy or gone): they back off, and five in
+  a row end the fingerprint for this lock (the line disappears).
+- **Power buttons** (`lock/power.rs`): Suspend, Restart, Shut down, those
+  logind answers "yes" for (`CanSuspend`...; "challenge" would need a
+  polkit dialog, which cannot show above the lock). The first click arms a
+  button ("Shut down?", 4 s), the second calls logind.
 - **The daemon** (`lock/daemon.rs`, the `rustpaper-lock.service` user
   unit): holds a logind *delay* inhibitor for sleep and drops it only once
   `rustpaper lock` has returned (the session is locked) or 8 s passed;
@@ -183,12 +205,31 @@ real passwords through `omarchy-lock-password` and `rustpaper-lock`, the
 cost of a 4K lock (no blur, so it should cost what the desktop mirror
 costs).
 
+## Verified (2026-11-29, nested Sway 1.12 on a hidden output)
+
+Debug build, generic adapter, `RUSTPAPER_LOCK_PAM_CONFDIR` with stand-in
+services; the engine with `--stage desktop`, `RUSTPAPER_NO_WE=1` and the
+test window on the nested Sway's XWayland:
+
+- the lock showed the desktop stage's captures live (the test window's
+  colors changing behind the panel), and the desktop's mirror went on
+  after each unlock;
+- fingerprint with `pam_deny`: five quick failures, then the hint went
+  away and the password unlocked; with `pam_echo` + `pam_permit` (and the
+  password denied) the lock opened on the fingerprint as soon as it was
+  locked;
+- power buttons (`RUSTPAPER_LOCK_POWER=suspend,reboot,poweroff`, debug
+  builds only: logged, never sent to logind): clicking Suspend through
+  `swaymsg seat seat0 cursor` showed "Suspend?", a second click ran it;
+  `RUSTPAPER_DEBUG_POINTER=1` logs the lock's pointer too.
+
 ## Known gaps
 
-- No fingerprint: Omarchy's lock has a separate fingerprint PAM flow
-  (`omarchy-lock-fingerprint`); ours only asks for the password.
+- The fingerprint was verified with stand-in PAM services only (no reader
+  here); Omarchy's lock also pauses the reader while the displays are off,
+  ours keeps it armed for the whole lock.
 - No blur behind the panel: a dim layer instead (blurring a live 4K
   wallpaper every frame would cost a GPU pass the lock does not have).
-- The desktop stage (`--stage desktop`) feeds no frames: the still picture
-  shows. Its buffers are the mirror's capture buffers, not WE's.
-- One panel per monitor, all identical; no user menu, no power buttons.
+- One panel per monitor, all identical; no user switching.
+- The pointer does not reach WE's windows with a desktop stage (as on the
+  desktop).

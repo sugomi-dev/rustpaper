@@ -14,6 +14,21 @@
 //! the stage's Wayland socket instead (`PROTON_ENABLE_WAYLAND=1`, no
 //! `DISPLAY`), with no XWayland in between (docs/ENGINE.md).
 //!
+//! WE runs in a sandbox unless state.json's `sandbox` is off
+//! ([`sandbox_env`]). Workshop code runs inside WE (SceneScript, `web`
+//! wallpapers' Chromium), and Proton maps the container's root as `Z:`.
+//! Steam's runtime container (pressure-vessel) shares the whole home by
+//! default: measured in WE's mount namespace (2026-11-29), `/home` was
+//! mounted as is, so a wallpaper could read `~/.ssh` or a browser profile
+//! through `Z:\home\...`. `PRESSURE_VESSEL_SHARE_HOME=0` gives WE a
+//! private home (`~/.var/app/com.steampowered.App431960`) instead; the
+//! Steam library stays shared (pressure-vessel always shares Steam's
+//! install), and we add what WE must reach: the Workshop folders (read
+//! only) and Rustpaper's cache (`we::cache_dir`: the media DLL and its
+//! files, the helper, the .bat files). `/tmp`, `/mnt`, `/media`, `/srv`
+//! and `/opt` stay shared: pressure-vessel has no switch for them, and the
+//! X sockets live in `/tmp`.
+//!
 //! WE's audio never goes through Wine's PulseAudio driver ([`WeAudio`]).
 //! The watchdog pauses WE with SIGSTOP (we::set_paused), and a stopped
 //! winepulse client made pipewire-pulse 1.6.9 grow by the rate of its
@@ -201,6 +216,65 @@ impl WeAudio {
     }
 }
 
+/// In the environment of a WE started in its sandbox (read back by
+/// `we::sandboxed`).
+pub const SANDBOX_MARK: &str = "RUSTPAPER_SANDBOX";
+
+/// The sandbox's environment (module docs): a private home, plus `rw` and
+/// `ro` shared with WE, appended to the user's own lists (`current_rw`,
+/// `current_ro`: `PRESSURE_VESSEL_FILESYSTEMS_*`, colon-separated). Paths
+/// holding a `:` cannot go into those lists and are left out (logged).
+fn sandbox_env(
+    rw: &[PathBuf],
+    ro: &[PathBuf],
+    current_rw: Option<String>,
+    current_ro: Option<String>,
+) -> Vec<(&'static str, String)> {
+    let join = |current: Option<String>, paths: &[PathBuf]| {
+        let mut list: Vec<String> = current
+            .into_iter()
+            .flat_map(|c| c.split(':').map(str::to_string).collect::<Vec<_>>())
+            .filter(|c| !c.is_empty())
+            .collect();
+        for p in paths {
+            let p = p.to_string_lossy();
+            if p.contains(':') {
+                eprintln!("rustpaper we-launch: {p} has a ':', not shared with the sandbox");
+            } else if !list.iter().any(|c| *c == p) {
+                list.push(p.into_owned());
+            }
+        }
+        list.join(":")
+    };
+    let mut env = vec![
+        ("PRESSURE_VESSEL_SHARE_HOME", "0".to_string()),
+        (SANDBOX_MARK, "1".to_string()),
+    ];
+    let rw = join(current_rw, rw);
+    let ro = join(current_ro, ro);
+    if !rw.is_empty() {
+        env.push(("PRESSURE_VESSEL_FILESYSTEMS_RW", rw));
+    }
+    if !ro.is_empty() {
+        env.push(("PRESSURE_VESSEL_FILESYSTEMS_RO", ro));
+    }
+    env
+}
+
+/// What the sandbox shares besides the Steam install: (read-write,
+/// read-only). WE's install is read-write (WE writes its config.json there,
+/// and `WE_DIR` may point outside the Steam library).
+fn sandbox_paths() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut rw = Vec::new();
+    if let Some(cache) = crate::we::cache_dir() {
+        // pressure-vessel skips paths that do not exist
+        let _ = std::fs::create_dir_all(&cache);
+        rw.push(cache);
+    }
+    rw.extend(rustpaper_core::paths::we_dir());
+    (rw, rustpaper_core::paths::wallpaper_dirs())
+}
+
 pub fn run(command: &[String]) -> ! {
     let Some((program, args)) = command.split_first() else {
         eprintln!(
@@ -210,7 +284,8 @@ pub fn run(command: &[String]) -> ! {
     };
     let mut cmd = Command::new(program);
     cmd.args(args);
-    let wine_wayland = rustpaper_core::state::load().wine_wayland;
+    let state = rustpaper_core::state::load();
+    let wine_wayland = state.wine_wayland;
     let (set, remove) = stage_env(active_display(), active_wayland(), wine_wayland);
     if !set.is_empty() {
         eprintln!("rustpaper we-launch: Wallpaper Engine on the private stage ({set:?})");
@@ -220,6 +295,19 @@ pub fn run(command: &[String]) -> ! {
     }
     for k in remove {
         cmd.env_remove(k);
+    }
+    if state.sandbox {
+        let (rw, ro) = sandbox_paths();
+        let env = sandbox_env(
+            &rw,
+            &ro,
+            std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok(),
+            std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RO").ok(),
+        );
+        eprintln!("rustpaper we-launch: Wallpaper Engine in its sandbox ({env:?})");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
     }
     // Proton appends its own overrides to ours
     let audio = WeAudio::wanted();
@@ -254,6 +342,30 @@ mod tests {
         assert!(
             stage_env(None, None, true).0.is_empty(),
             "no stage: untouched"
+        );
+    }
+
+    #[test]
+    fn sandbox_shares_what_we_needs() {
+        let env = sandbox_env(
+            &[PathBuf::from("/h/.cache/rustpaper")],
+            &[PathBuf::from("/h/ws"), PathBuf::from("/h/a:b")],
+            None,
+            Some("/mnt/x:/h/ws".into()),
+        );
+        let get = |k| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("PRESSURE_VESSEL_SHARE_HOME"), Some("0"));
+        assert_eq!(get(SANDBOX_MARK), Some("1"));
+        assert_eq!(
+            get("PRESSURE_VESSEL_FILESYSTEMS_RW"),
+            Some("/h/.cache/rustpaper")
+        );
+        // the user's own list kept, no duplicate, no path with a ':'
+        assert_eq!(get("PRESSURE_VESSEL_FILESYSTEMS_RO"), Some("/mnt/x:/h/ws"));
+        let none = sandbox_env(&[], &[], None, Some(String::new()));
+        assert!(
+            none.iter()
+                .all(|(k, _)| !k.starts_with("PRESSURE_VESSEL_FILESYSTEMS"))
         );
     }
 

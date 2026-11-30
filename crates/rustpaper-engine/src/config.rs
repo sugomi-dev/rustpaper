@@ -62,6 +62,8 @@ pub struct Config {
     pub video_player: VideoPlayer,
     /// WE on Wine's Wayland driver (state.json, `rustpaper we-proton`).
     pub wine_wayland: bool,
+    /// WE in its sandbox (state.json `sandbox`, launch.rs).
+    pub sandbox: bool,
 }
 
 impl Config {
@@ -168,6 +170,7 @@ pub fn parse_args() -> (Source, Option<String>) {
         stage: stage.unwrap_or_default(),
         video_player: VideoPlayer::default(),
         wine_wayland: false,
+        sandbox: state::load().sandbox,
     };
     (Source::Args(Box::new(config)), output)
 }
@@ -228,6 +231,7 @@ pub fn service_config() -> Result<Config, String> {
         stage: st.stage,
         video_player: st.video_player,
         wine_wayland: st.wine_wayland,
+        sandbox: st.sandbox,
     })
 }
 
@@ -256,6 +260,7 @@ mod tests {
             stage: StageChoice::Auto,
             video_player: VideoPlayer::Mpv,
             wine_wayland: false,
+            sandbox: true,
         };
         assert_eq!(cfg.choice("DP-1", Mode::Desktop), &c("dp"));
         assert_eq!(cfg.choice("HDMI-A-1", Mode::Desktop), &c("all"));

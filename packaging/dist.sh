@@ -12,6 +12,7 @@
 #     rustpaper-<version>/share/applications/rustpaper.desktop
 #     rustpaper-<version>/share/icons/hicolor/128x128/apps/rustpaper.png
 #     rustpaper-<version>/etc/pam.d/rustpaper-lock          (the lock screen's PAM service)
+#     rustpaper-<version>/etc/pam.d/rustpaper-lock-fingerprint (its fingerprint service)
 #     rustpaper-<version>/LICENSE, README.md
 #
 # plus its .sha256. The version comes from the workspace Cargo.toml.
@@ -46,8 +47,9 @@ install -m 644 "$repo/target/x86_64-pc-windows-msvc/release/rustpaper-we-helper.
 install -m 644 "$repo/target/x86_64-pc-windows-msvc/release/rustpaper_media.dll" \
     "$root/lib/rustpaper/rustpaper_media.dll"
 install -m 644 "$repo/packaging/rustpaper.desktop" "$root/share/applications/rustpaper.desktop"
-# the lock screen's PAM service (/etc/pam.d/rustpaper-lock)
+# the lock screen's PAM services (/etc/pam.d/rustpaper-lock{,-fingerprint})
 install -Dm644 "$repo/packaging/pam/rustpaper-lock" "$root/etc/pam.d/rustpaper-lock"
+install -Dm644 "$repo/packaging/pam/rustpaper-lock-fingerprint" "$root/etc/pam.d/rustpaper-lock-fingerprint"
 install -m 644 "$repo/crates/rustpaper-selector/icons/128x128.png" \
     "$root/share/icons/hicolor/128x128/apps/rustpaper.png"
 install -m 644 "$repo/LICENSE" "$repo/README.md" "$root/"

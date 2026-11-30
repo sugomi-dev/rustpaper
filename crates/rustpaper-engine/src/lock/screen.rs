@@ -11,7 +11,10 @@
 //! - only the wallpaper is ever shown: frames come from WE's windows, never
 //!   from an output capture;
 //! - PAM runs on its own thread, so a slow check (PAM sleeps after a wrong
-//!   password) never blocks typing or drawing;
+//!   password) never blocks typing or drawing; the fingerprint, when the
+//!   adapter has a service for it, on another (pam_fprintd blocks until a
+//!   finger touches the reader), so either unlocks;
+//! - the panel's power buttons (power.rs) only act on a second click.
 //! - the compositor keeps the session locked if this process dies; the
 //!   session only unlocks through `unlock_and_destroy` after PAM succeeded.
 
@@ -57,6 +60,7 @@ use xkbcommon::xkb;
 
 use super::adapter::LockAdapter;
 use super::feed::{FeedClient, FeedEvent, FeedFrame};
+use super::power;
 use super::ui::{self, Panel, PanelState, Status};
 use crate::stage::PointerInput;
 
@@ -66,6 +70,27 @@ const FEED_RETRY: Duration = Duration::from_secs(2);
 const DIM_ALPHA: u8 = 0x50;
 /// Longest still picture kept (wider ones are downscaled once).
 const STILL_MAX: u32 = 3840;
+/// How long a power button waits for its confirming click.
+const ARM_FOR: Duration = Duration::from_secs(4);
+/// A fingerprint attempt that ends this fast never reached a finger (the
+/// reader is busy or gone, pam_fprintd's "no devices"); after
+/// [`FINGER_GIVE_UP`] of those in a row the lock stops trying. A normal
+/// attempt ends when a finger was read or after pam_fprintd's own timeout.
+const FINGER_FAST: Duration = Duration::from_secs(3);
+const FINGER_GIVE_UP: u32 = 5;
+/// After a finger that did not match, before the next attempt.
+const FINGER_MISS_PAUSE: Duration = Duration::from_millis(1500);
+/// What the panel says while the fingerprint is armed.
+const FINGER_HINT: &str = "Or touch the fingerprint reader";
+
+/// What the fingerprint thread reports.
+enum Finger {
+    /// pam_fprintd's message ("Place your finger...", "Failed to match").
+    Message(String),
+    Matched,
+    /// The reader is unavailable: the panel stops mentioning it.
+    GaveUp,
+}
 
 /// Key repeat, client-side as Wayland wants it: after `delay` a held key
 /// repeats `rate` times a second (the compositor's `repeat_info`; until it
@@ -199,6 +224,8 @@ struct Out {
     configured: bool,
     live: Vec<LiveBuf>,
     showing_live: bool,
+    /// Where the panel sits on the lock surface (logical pixels).
+    panel_at: (i32, i32),
 }
 
 /// The still picture: an shm buffer at the image's size, cropped to each
@@ -244,10 +271,28 @@ struct State {
     /// The password to check, handed to the PAM thread.
     submit: Option<Vec<u8>>,
     repeat: Repeat,
+    /// Whose session this is (the field's placeholder).
+    user: Option<String>,
+    /// The fingerprint's line on the panel (None: no fingerprint).
+    finger: Option<String>,
+    /// What logind lets us do from here (power.rs).
+    power: Vec<power::Action>,
+    /// The surface the pointer is over.
+    pointer_surface: Option<WlSurface>,
+    /// The pointer is over a panel, at these panel coordinates.
+    pointer_panel: Option<(f64, f64)>,
+    /// The power button under the pointer.
+    power_hover: Option<usize>,
+    /// The power button clicked once, until when it waits for the second.
+    power_armed: Option<(usize, Instant)>,
+    /// A power button confirmed: the loop carries it out.
+    power_go: Option<power::Action>,
 }
 
 pub struct Options {
     pub pam_service: String,
+    /// PAM service for the fingerprint (pam_fprintd), tried alongside.
+    pub fingerprint_service: Option<String>,
     /// Still pictures to try, in order.
     pub stills: Vec<PathBuf>,
     /// Written once the session is locked (the `rustpaper lock` parent waits
@@ -300,6 +345,14 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
         next_id: 1,
         submit: None,
         repeat: Repeat::default(),
+        user: super::pam::current_user(),
+        finger: None,
+        power: power::available(),
+        pointer_surface: None,
+        pointer_panel: None,
+        power_hover: None,
+        power_armed: None,
+        power_go: None,
     };
     for g in globals.contents().clone_list() {
         if g.interface == WlOutput::interface().name {
@@ -334,6 +387,9 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
     let (to_pam, pam_rx) = mpsc::channel::<Vec<u8>>();
     let (pam_tx, from_pam) = mpsc::channel::<Result<(), String>>();
     let (wake_r, wake_w) = pipe()?;
+    let finger_wake = wake_w.try_clone().map_err(|e| e.to_string())?;
+    let (finger_tx, from_finger) = mpsc::channel::<Finger>();
+    let mut finger_service = opts.fingerprint_service.clone();
     let service = opts.pam_service.clone();
     std::thread::spawn(move || {
         for mut password in pam_rx {
@@ -365,6 +421,31 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
             // SAFETY: one byte into the parent's pipe, then it is closed.
             unsafe { libc::write(n.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
             adapter.on_locked();
+        }
+        // the fingerprint once locked (never before: an early match would
+        // have nothing to unlock)
+        if st.locked
+            && let Some(service) = finger_service.take()
+        {
+            st.finger = Some(FINGER_HINT.into());
+            st.panel_dirty = true;
+            let (tx, wake) = (finger_tx.clone(), finger_wake.try_clone().ok());
+            std::thread::spawn(move || fingerprint_loop(&service, &tx, wake));
+        }
+        if let Some(action) = st.power_go.take() {
+            eprintln!("lock: {action:?}");
+            std::thread::spawn(move || {
+                if let Err(e) = power::run(action) {
+                    eprintln!("lock: {e}");
+                }
+            });
+        }
+        if st
+            .power_armed
+            .is_some_and(|(_, until)| Instant::now() >= until)
+        {
+            st.power_armed = None;
+            st.panel_dirty = true;
         }
         if let Some(pw) = st.submit.take() {
             st.status = Status::Checking;
@@ -411,11 +492,14 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
         if let Some(key) = st.repeat.due(Instant::now()) {
             st.key(key);
         }
-        let until = st
-            .repeat
-            .next()
-            .map_or(minute.min(feed_retry), |r| r.min(minute).min(feed_retry))
-            .saturating_duration_since(Instant::now());
+        let mut wake_at = minute.min(feed_retry);
+        if let Some(r) = st.repeat.next() {
+            wake_at = wake_at.min(r);
+        }
+        if let Some((_, until)) = st.power_armed {
+            wake_at = wake_at.min(until);
+        }
+        let until = wake_at.saturating_duration_since(Instant::now());
         let timeout = until.as_millis().clamp(1, 60_000) as i32;
         // SAFETY: three valid pollfds (a negative fd is ignored).
         let n = unsafe { libc::poll(pfds.as_mut_ptr(), 3, timeout) };
@@ -452,7 +536,67 @@ pub fn run(adapter: &dyn LockAdapter, mut opts: Options) -> Result<(), String> {
                     }
                 }
             }
+            while let Ok(f) = from_finger.try_recv() {
+                match f {
+                    Finger::Matched => {
+                        eprintln!("lock: unlocked (fingerprint)");
+                        st.unlock(&qh);
+                        let _ = queue.roundtrip(&mut st);
+                        return Ok(());
+                    }
+                    Finger::Message(m) => st.finger = Some(m),
+                    Finger::GaveUp => st.finger = None,
+                }
+                st.panel_dirty = true;
+            }
         }
+    }
+}
+
+/// The fingerprint thread: pam_fprintd attempts, one after another, until a
+/// finger matches. Each reports its messages to the panel. Attempts that end
+/// at once ([`FINGER_FAST`]) back off, and enough of them in a row end the
+/// loop (the reader is gone).
+fn fingerprint_loop(service: &str, tx: &mpsc::Sender<Finger>, wake: Option<OwnedFd>) {
+    let send = |f: Finger| {
+        let ok = tx.send(f).is_ok();
+        if let Some(w) = &wake {
+            // SAFETY: one byte into the lock's own pipe.
+            unsafe { libc::write(w.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
+        }
+        ok
+    };
+    let mut fast: u32 = 0;
+    loop {
+        let started = Instant::now();
+        let r = super::pam::authenticate_fingerprint(service, &mut |m| {
+            send(Finger::Message(m.to_string()));
+        });
+        match r {
+            Ok(()) => {
+                send(Finger::Matched);
+                return;
+            }
+            Err(e) => eprintln!("lock: fingerprint: {e}"),
+        }
+        if started.elapsed() < FINGER_FAST {
+            fast += 1;
+        } else {
+            fast = 0;
+        }
+        if fast >= FINGER_GIVE_UP {
+            eprintln!("lock: fingerprint reader unavailable; password only");
+            send(Finger::GaveUp);
+            return;
+        }
+        // a miss: the next attempt once its message ("Failed to match
+        // fingerprint") could be read; the attempt's own prompt replaces it.
+        // A fast failure: back off.
+        std::thread::sleep(if fast > 0 {
+            Duration::from_secs(2 * u64::from(fast))
+        } else {
+            FINGER_MISS_PAUSE
+        });
     }
 }
 
@@ -553,6 +697,7 @@ impl State {
             configured: false,
             live: Vec::new(),
             showing_live: false,
+            panel_at: (0, 0),
         });
     }
 
@@ -685,12 +830,25 @@ impl State {
         }
         .max(1.0);
         let (time, date) = ui::now_strings();
+        let buttons: Vec<ui::Button> = self
+            .power
+            .iter()
+            .enumerate()
+            .map(|(b, a)| ui::Button {
+                label: a.label(),
+                hover: self.power_hover == Some(b),
+                armed: self.power_armed.is_some_and(|(armed, _)| armed == b),
+            })
+            .collect();
         let state = PanelState {
             time: &time,
             date: &date,
             typed: self.password.chars(),
             status: &self.status,
             caps_lock: self.caps_lock,
+            user: self.user.as_deref(),
+            fingerprint: self.finger.as_deref(),
+            buttons: &buttons,
         };
         let Some(pm) = self.panel.draw(&state, scale) else {
             return;
@@ -714,6 +872,7 @@ impl State {
         if let Some(s) = &o.surface {
             s.commit();
         }
+        self.outputs[i].panel_at = (x, y.max(0));
     }
 
     fn read_feed(&mut self, qh: &QueueHandle<Self>) {
@@ -1075,6 +1234,43 @@ impl State {
             .map(|o| (o.name.clone(), o.size))
     }
 
+    /// The pointer at (`x`, `y`) on `surface` (a lock surface or its dim
+    /// layer: the subsurfaces take no input): panel coordinates when that
+    /// is over the panel.
+    fn over_panel(&self, surface: &WlSurface, x: f64, y: f64) -> Option<(f64, f64)> {
+        let o = self.outputs.iter().find(|o| {
+            o.surface.as_ref() == Some(surface)
+                || o.dim.as_ref().is_some_and(|(s, _, _)| s == surface)
+        })?;
+        let (px, py) = (x - f64::from(o.panel_at.0), y - f64::from(o.panel_at.1));
+        let (w, h) = ui::PANEL;
+        (px >= 0.0 && py >= 0.0 && px < f64::from(w) && py < f64::from(h)).then_some((px, py))
+    }
+
+    /// The pointer over a panel at (`x`, `y`): which power button it is on.
+    fn hover_panel(&mut self, at: Option<(f64, f64)>) {
+        self.pointer_panel = at;
+        let hover = at.and_then(|(x, y)| ui::button_at(self.power.len(), x, y));
+        if hover != self.power_hover {
+            self.power_hover = hover;
+            self.panel_dirty = true;
+        }
+    }
+
+    /// A click on the panel: a power button arms, then acts on the second
+    /// click while armed.
+    fn click_panel(&mut self) {
+        let Some(b) = self.power_hover else { return };
+        match self.power_armed {
+            Some((armed, until)) if armed == b && Instant::now() < until => {
+                self.power_armed = None;
+                self.power_go = self.power.get(b).copied();
+            }
+            _ => self.power_armed = Some((b, Instant::now() + ARM_FOR)),
+        }
+        self.panel_dirty = true;
+    }
+
     fn send_pointer(&self, input: PointerInput) {
         if let (Some(feed), Some((name, _))) = (&self.feed, &self.pointer_on) {
             feed.pointer(name, input);
@@ -1109,28 +1305,69 @@ impl Dispatch<WlPointer, ()> for State {
                     d.set_shape(serial, Shape::Default);
                 }
                 st.pointer_on = st.wallpaper_of(&surface);
-                if let Some(m) = motion(&st.pointer_on, surface_x, surface_y) {
+                st.pointer_surface = Some(surface.clone());
+                let panel = st.over_panel(&surface, surface_x, surface_y);
+                if std::env::var_os("RUSTPAPER_DEBUG_POINTER").is_some() {
+                    eprintln!(
+                        "lock: pointer enters at {surface_x:.0},{surface_y:.0} ({})",
+                        if panel.is_some() {
+                            "the panel"
+                        } else {
+                            "the wallpaper"
+                        }
+                    );
+                }
+                st.hover_panel(panel);
+                if panel.is_none()
+                    && let Some(m) = motion(&st.pointer_on, surface_x, surface_y)
+                {
                     st.send_pointer(m);
                 }
             }
             wl_pointer::Event::Leave { .. } => {
                 st.send_pointer(PointerInput::Leave);
                 st.pointer_on = None;
+                st.pointer_surface = None;
+                st.hover_panel(None);
             }
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
                 ..
             } => {
-                if let Some(m) = motion(&st.pointer_on, surface_x, surface_y) {
+                let panel = st
+                    .pointer_surface
+                    .clone()
+                    .and_then(|s| st.over_panel(&s, surface_x, surface_y));
+                let was_on_panel = st.pointer_panel.is_some();
+                st.hover_panel(panel);
+                // over the panel the wallpaper gets nothing: it saw the
+                // pointer leave
+                if panel.is_some() {
+                    if !was_on_panel {
+                        st.send_pointer(PointerInput::Leave);
+                    }
+                } else if let Some(m) = motion(&st.pointer_on, surface_x, surface_y) {
                     st.send_pointer(m);
                 }
             }
             wl_pointer::Event::Button { button, state, .. } => {
-                st.send_pointer(PointerInput::Button {
-                    button,
-                    pressed: state == WEnum::Value(wl_pointer::ButtonState::Pressed),
-                });
+                let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                if std::env::var_os("RUSTPAPER_DEBUG_POINTER").is_some() {
+                    eprintln!(
+                        "lock: button {button:#x} {} over {:?}",
+                        if pressed { "pressed" } else { "released" },
+                        st.pointer_panel
+                    );
+                }
+                if st.pointer_panel.is_some() {
+                    // BTN_LEFT
+                    if pressed && button == 0x110 {
+                        st.click_panel();
+                    }
+                    return;
+                }
+                st.send_pointer(PointerInput::Button { button, pressed });
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
                 st.send_pointer(PointerInput::Axis {

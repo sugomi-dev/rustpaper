@@ -74,11 +74,12 @@ with the measurement or observation that justified it.
   - `stage.rs`: the private stage, our own Smithay compositor + XWayland
     hosting WE; its dmabufs go straight to the layer surfaces.
   - `launch.rs`: `rustpaper we-launch %command%` (WE's Steam launch option,
-    points WE at the private stage) and `rustpaper setup-steam` (writes it).
+    points WE at the private stage, starts it in its sandbox: a private
+    home through pressure-vessel) and `rustpaper setup-steam` (writes it).
   - Debugging: `RUSTPAPER_NO_WE=1` runs only the stage and the mirror (test
     with any X client titled `rustpaper-<output>`);
     `RUSTPAPER_DEBUG_POINTER=1` logs the pointer input the stage hands WE's
-    windows (leaves, buttons).
+    windows (leaves, buttons), and the lock screen's.
   - `proton.rs`: `rustpaper we-proton enable|disable|status`, the opt-in
     for Wine's Wayland driver (GE-Proton as WE's compatibility tool,
     `wine_wayland` in state.json; launch.rs then points WE at the stage's
@@ -99,7 +100,8 @@ with the measurement or observation that justified it.
   - `power.rs`: on battery or not.
   - `lock/`: the animated lock screen (`rustpaper lock`, `lock-daemon`,
     `lock-setup`). `screen.rs` is the `ext-session-lock-v1` client, `ui.rs`
-    its panel, `pam.rs` minimal libpam FFI, `feed.rs` the engine -> lock
+    its panel, `pam.rs` minimal libpam FFI (password and fingerprint),
+    `power.rs` the panel's logind power buttons, `feed.rs` the engine -> lock
     frame socket (dmabufs with `SCM_RIGHTS`), `daemon.rs` logind + idle.
     Desktop-specific lock behaviour (PAM service, look, routing the
     desktop's lock triggers) only in adapters behind `LockAdapter`
@@ -200,7 +202,10 @@ journalctl --user -u rustpaper -f           # its log
   touch the real session) and, in debug builds,
   `RUSTPAPER_LOCK_PAM_CONFDIR=<dir>` holding the adapter's service file
   with `pam_permit` / `pam_deny` (`rustpaper-lock` once a package
-  installed /etc/pam.d/rustpaper-lock, else `login`: write both); type
+  installed /etc/pam.d/rustpaper-lock, else `login`: write both;
+  `rustpaper-lock-fingerprint` plus `RUSTPAPER_LOCK_FINGERPRINT=1` for the
+  fingerprint, `RUSTPAPER_LOCK_POWER=suspend,reboot,poweroff` for power
+  buttons that only log); type
   with `WAYLAND_DISPLAY=<nested> wtype` (`-P BackSpace -s 1500 -p
   BackSpace` holds a key).
   Never run `lock-setup enable` on the user's session without asking: it

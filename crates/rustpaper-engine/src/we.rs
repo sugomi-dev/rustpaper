@@ -67,6 +67,13 @@ pub fn audio() -> Option<crate::launch::WeAudio> {
     ))
 }
 
+/// Whether the running WE was started in its sandbox (launch.rs); None
+/// when WE is not running.
+pub fn sandboxed() -> Option<bool> {
+    pid()?;
+    Some(env_var(crate::launch::SANDBOX_MARK).as_deref() == Some("1"))
+}
+
 /// Linux path -> the same file as Wine sees it (`Z:` is the host root; the
 /// Steam library drive letter is not mapped in every Proton session).
 pub fn wine_path(p: &Path) -> String {
@@ -415,8 +422,8 @@ pub fn apply_properties(props: &serde_json::Map<String, serde_json::Value>, wind
     ok
 }
 
-/// Somewhere both we and WE's container can read (the home is shared with
-/// the Steam Runtime container).
+/// Somewhere both we and WE's container can read and write (the launch
+/// option shares it with WE's sandbox, launch.rs).
 pub fn cache_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)

@@ -20,6 +20,7 @@ pub mod feed;
 mod generic;
 mod omarchy;
 mod pam;
+mod power;
 mod screen;
 mod ui;
 
@@ -167,13 +168,15 @@ fn foreground() -> i32 {
     stills.extend(adapter.fallback_background());
     let opts = screen::Options {
         pam_service: adapter.pam_service(),
+        fingerprint_service: adapter.fingerprint_service(),
         stills,
         notify,
     };
     eprintln!(
-        "lock: {} adapter, PAM service {}",
+        "lock: {} adapter, PAM service {}, fingerprint {}",
         adapter.name(),
-        opts.pam_service
+        opts.pam_service,
+        opts.fingerprint_service.as_deref().unwrap_or("off")
     );
     match screen::run(adapter.as_ref(), opts) {
         Ok(()) => 0,

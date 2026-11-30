@@ -1,4 +1,5 @@
-//! The lock screen's panel: clock, date, password field and status line,
+//! The lock screen's panel: clock, date, password field, status line, the
+//! fingerprint's message and the power buttons (power.rs),
 //! drawn on the CPU (tiny-skia for shapes, ab_glyph for text) into a small
 //! shm buffer that sits on top of the live wallpaper as a subsurface.
 //!
@@ -12,7 +13,36 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Trans
 use super::adapter::Theme;
 
 /// Panel size in logical pixels.
-pub const PANEL: (u32, u32) = (560, 360);
+pub const PANEL: (u32, u32) = (560, 420);
+
+/// The power buttons' row (logical pixels, panel-relative): top, height,
+/// width of each, gap between them.
+const BUTTONS: (f32, f32, f32, f32) = (372.0, 34.0, 136.0, 12.0);
+
+/// Button `i` of `n`: (x, y, w, h) in logical pixels.
+fn button_rect(i: usize, n: usize) -> (f32, f32, f32, f32) {
+    let (top, h, w, gap) = BUTTONS;
+    let total = w * n as f32 + gap * (n.saturating_sub(1)) as f32;
+    let x0 = (PANEL.0 as f32 - total) / 2.0;
+    (x0 + (w + gap) * i as f32, top, w, h)
+}
+
+/// The power button under (`x`, `y`) (logical, panel-relative) of `n`.
+pub fn button_at(n: usize, x: f64, y: f64) -> Option<usize> {
+    (0..n).find(|&i| {
+        let (bx, by, bw, bh) = button_rect(i, n);
+        let (x, y) = (x as f32, y as f32);
+        x >= bx && x < bx + bw && y >= by && y < by + bh
+    })
+}
+
+/// One power button as the panel draws it.
+pub struct Button<'a> {
+    pub label: &'a str,
+    pub hover: bool,
+    /// Clicked once: the next click does it.
+    pub armed: bool,
+}
 
 /// What the password field shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +59,11 @@ pub struct PanelState<'a> {
     pub typed: usize,
     pub status: &'a Status,
     pub caps_lock: bool,
+    /// Whose password (the field's placeholder).
+    pub user: Option<&'a str>,
+    /// The fingerprint reader's last message, when it is in use.
+    pub fingerprint: Option<&'a str>,
+    pub buttons: &'a [Button<'a>],
 }
 
 pub struct Panel {
@@ -135,11 +170,14 @@ impl Panel {
             }
             (_, 0) => {
                 if let Some(font) = &self.font {
+                    let placeholder = st
+                        .user
+                        .map_or_else(|| "Password".to_string(), |u| format!("Password for {u}"));
                     text(
                         &mut pm,
                         font,
                         s(20.0),
-                        "Password",
+                        &placeholder,
                         cx,
                         mid + s(7.0),
                         fg,
@@ -175,8 +213,65 @@ impl Panel {
             };
             if let Some((msg, color)) = line {
                 for (dy, c, a) in [(s(1.5), shadow, 0.5), (0.0, color, 1.0)] {
-                    text(&mut pm, font, s(19.0), msg, cx, s(300.0) + dy, c, a);
+                    text(&mut pm, font, s(19.0), msg, cx, s(296.0) + dy, c, a);
                 }
+            }
+            if let Some(msg) = st.fingerprint {
+                for (dy, c, a) in [(s(1.5), shadow, 0.5), (0.0, fg, 0.85)] {
+                    text(&mut pm, font, s(16.0), msg, cx, s(332.0) + dy, c, a);
+                }
+            }
+        }
+
+        // the power buttons
+        let n = st.buttons.len();
+        for (i, b) in st.buttons.iter().enumerate() {
+            let (bx, by, bw, bh) = button_rect(i, n);
+            let Some(path) = rounded(s(bx), s(by), s(bw), s(bh), s(bh) / 2.0) else {
+                continue;
+            };
+            let (fill, alpha) = if b.armed {
+                (self.theme.error, 0.9)
+            } else {
+                (self.theme.background, if b.hover { 0.9 } else { 0.6 })
+            };
+            pm.fill_path(
+                &path,
+                &paint(fill, alpha),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            if b.hover && !b.armed {
+                let stroke = Stroke {
+                    width: s(1.5),
+                    ..Default::default()
+                };
+                pm.stroke_path(
+                    &path,
+                    &paint(self.theme.accent, 1.0),
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            if let Some(font) = &self.font {
+                let label = if b.armed {
+                    format!("{}?", b.label)
+                } else {
+                    b.label.to_string()
+                };
+                let color = if b.armed { self.theme.background } else { fg };
+                text(
+                    &mut pm,
+                    font,
+                    s(16.0),
+                    &label,
+                    s(bx + bw / 2.0),
+                    s(by + bh / 2.0 + 5.5),
+                    color,
+                    1.0,
+                );
             }
         }
         Some(pm)
@@ -346,6 +441,18 @@ mod tests {
     #[test]
     fn panel_draws_every_state() {
         let panel = Panel::new(Theme::default());
+        let buttons = [
+            Button {
+                label: "Suspend",
+                hover: true,
+                armed: false,
+            },
+            Button {
+                label: "Shut down",
+                hover: false,
+                armed: true,
+            },
+        ];
         for (status, typed, caps) in [
             (Status::Idle, 0, false),
             (Status::Idle, 5, true),
@@ -360,6 +467,9 @@ mod tests {
                         typed,
                         status: &status,
                         caps_lock: caps,
+                        user: Some("vini"),
+                        fingerprint: Some("Place your finger on the reader"),
+                        buttons: &buttons,
                     },
                     1.5,
                 )
@@ -370,6 +480,20 @@ mod tests {
                 "something drawn"
             );
         }
+    }
+
+    #[test]
+    fn buttons_are_hit_where_drawn() {
+        for n in 1..=3 {
+            for i in 0..n {
+                let (x, y, w, h) = button_rect(i, n);
+                let centre = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
+                assert_eq!(button_at(n, centre.0, centre.1), Some(i));
+                assert!(x >= 0.0 && x + w <= PANEL.0 as f32 && y + h <= PANEL.1 as f32);
+            }
+        }
+        assert_eq!(button_at(3, 280.0, 100.0), None, "the clock is no button");
+        assert_eq!(button_at(0, 280.0, 390.0), None);
     }
 
     #[test]

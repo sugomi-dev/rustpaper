@@ -11,9 +11,10 @@ url="https://github.com/sugomi-dev/Rustpaper"
 license=('MIT')
 depends=('gcc-libs' 'glibc' 'gtk3' 'libglvnd' 'libxkbcommon' 'wayland' 'webkit2gtk-4.1'
          'mesa' 'util-linux' 'xorg-xwayland' 'steam' 'pam' 'dbus')
-optdepends=('mpv: plays video wallpapers with hardware decoding instead of Wallpaper Engine'
+optdepends=('fprintd: fingerprint unlock on the lock screen'
+            'mpv: plays video wallpapers with hardware decoding instead of Wallpaper Engine'
             'libpulse: pactl, for the volume and mute of Wallpaper Engine (PipeWire or PulseAudio)')
-backup=('etc/pam.d/rustpaper-lock')
+backup=('etc/pam.d/rustpaper-lock' 'etc/pam.d/rustpaper-lock-fingerprint')
 # rustup, not the plain rust package: rustpaper-we-helper.exe (and
 # rustpaper_media.dll) are built for
 # the x86_64-pc-windows-msvc target, whose standard library only rustup has
@@ -57,7 +58,8 @@ package() {
     install -Dm644 packaging/rustpaper.desktop "$pkgdir/usr/share/applications/rustpaper.desktop"
     install -Dm644 crates/rustpaper-selector/icons/128x128.png \
         "$pkgdir/usr/share/icons/hicolor/128x128/apps/rustpaper.png"
-    # the lock screen's PAM service
+    # the lock screen's PAM services
     install -Dm644 packaging/pam/rustpaper-lock "$pkgdir/etc/pam.d/rustpaper-lock"
+    install -Dm644 packaging/pam/rustpaper-lock-fingerprint "$pkgdir/etc/pam.d/rustpaper-lock-fingerprint"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

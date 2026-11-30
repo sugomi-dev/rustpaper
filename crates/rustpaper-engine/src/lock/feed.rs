@@ -348,8 +348,9 @@ impl FeedServer {
         std::mem::take(&mut self.pointer)
     }
 
-    /// Sends a frame of the private stage. True when the lock now holds
-    /// WE's buffer (dmabuf frames only: shm frames are not shared).
+    /// Sends a frame: the private stage's (WE's buffer), or a desktop
+    /// stage's capture (the mirror's buffer). True when the lock now holds
+    /// the buffer (dmabuf frames only: shm frames are not shared).
     pub fn send(&mut self, frame: &Frame) -> bool {
         let Some(c) = &mut self.client else {
             return false;

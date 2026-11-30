@@ -304,6 +304,32 @@ pub fn write_launch_options(file: &Path, appid: &str, options: &str) -> Result<(
     std::fs::write(file, write(&doc)).map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// The engine a `rustpaper we-launch %command%` launch option runs (the
+/// path `setup-steam` wrote, quoted or not); None for any other option.
+pub fn launch_option_engine(option: &str) -> Option<PathBuf> {
+    let option = option.trim();
+    let (path, rest) = match option.strip_prefix('"') {
+        Some(quoted) => {
+            let end = quoted.find('"')?;
+            (&quoted[..end], &quoted[end + 1..])
+        }
+        None => option.split_once(char::is_whitespace)?,
+    };
+    rest.trim_start()
+        .starts_with("we-launch")
+        .then(|| PathBuf::from(path))
+}
+
+/// The engines WE's launch option runs, one per Steam account that has it
+/// (empty: not set up).
+pub fn launch_option_engines() -> Vec<PathBuf> {
+    local_configs()
+        .iter()
+        .filter_map(|f| read_launch_options(f, crate::paths::WE_APP_ID))
+        .filter_map(|o| launch_option_engine(&o))
+        .collect()
+}
+
 /// The Steam client is running (its main process is named `steam`).
 pub fn steam_running() -> bool {
     let Ok(rd) = std::fs::read_dir("/proc") else {
