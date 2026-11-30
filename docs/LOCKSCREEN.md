@@ -265,10 +265,30 @@ attempt that waits like a reader):
   the card drawn, the wallpaper's pixel texture smooth inside it and sharp
   outside.
 
+## Verified (2026-11-30, the real pam_fprintd and fprintd, virtual reader)
+
+Without root: Arch's fprintd 1.94.5 and libfprint 1.94.100 extracted into a
+scratch folder, fprintd on a private system bus (`dbus-daemon`,
+`DBUS_SYSTEM_BUS_ADDRESS`, which pam_fprintd's sd-bus follows) with a
+stand-in polkit authority on that bus only, libfprint's virtual device
+(`FP_VIRTUAL_DEVICE=<socket>`, `SCAN <finger>` commands), a finger
+enrolled with `fprintd-enroll`; the lock on a nested Sway with the service
+`auth required <folder>/pam_fprintd.so` and the password denied:
+
+- `fprintd-list` found the enrolled finger, so the lock turned the
+  fingerprint on without `RUSTPAPER_LOCK_FINGERPRINT`;
+- pam_fprintd's own prompt showed ("Swipe your right index finger across
+  the fingerprint reader"); a wrong finger did not unlock (pam_fprintd
+  asked again), the enrolled one unlocked ("unlocked (fingerprint)") and
+  left no fingerprint process;
+- with the lid "closed" mid-attempt the attempt's process was killed and
+  fprintd let the reader go: after "resumed" the next attempt claimed it
+  and the enrolled finger unlocked.
+
 ## Known gaps
 
-- The fingerprint was verified with stand-in PAM services only: this
-  machine has no reader, and neither fprintd nor pam_fprintd is installed.
+- The fingerprint was verified with libfprint's virtual reader, not a
+  physical one (this machine has none).
 - No blur on compositors without `ext-background-effect-v1` (Sway): the
   dim layer only.
 - Switch user only with LightDM-style display managers.
