@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>rustpaper</title>
+  <defs>
+    <clipPath id="sheet">
+      <path d="M168 128 H364 L412 176 V372 Q412 384 400 384 H168 Q156 384 156 372 V140 Q156 128 168 128 Z"/>
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0f110e"/>
+  <path d="M78 336 H104 L134 176 H108 Z" fill="#7ae01e"/>
+  <path d="M110 336 H120 L150 176 H140 Z" fill="#7ae01e" opacity="0.55"/>
+  <g clip-path="url(#sheet)">
+    <circle cx="226" cy="208" r="26" fill="#f2f5ee"/>
+    <path d="M156 326 L236 260 L284 298 L340 244 L412 310 V384 H156 Z" fill="#7ae01e"/>
+  </g>
+  <path d="M168 128 H364 L412 176 V372 Q412 384 400 384 H168 Q156 384 156 372 V140 Q156 128 168 128 Z" fill="none" stroke="#7ae01e" stroke-width="16" stroke-linejoin="round"/>
+  <path d="M364 128 V164 Q364 176 376 176 H412 Z" fill="#7ae01e" stroke="#7ae01e" stroke-width="16" stroke-linejoin="round"/>
+</svg>

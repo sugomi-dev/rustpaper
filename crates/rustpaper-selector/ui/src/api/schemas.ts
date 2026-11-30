@@ -197,9 +197,13 @@ export const MaybeTheme = Theme.nullable();
 export const DesktopInfo = z.object({
   hyprland: z.boolean(),
   omarchy: z.boolean(),
-  start_tab: z.enum(["library", "store", "performance"]).nullable().catch(null),
+  start_tab: z.enum(["library", "store", "performance", "settings"]).nullable().catch(null),
 });
 export type DesktopInfo = z.infer<typeof DesktopInfo>;
+
+/// engine_status -> an engine shows the wallpapers (the service, or the
+/// selector's own child)
+export const EngineStatus = z.boolean();
 
 export const StatusMap = z.record(ItemState);
 export const Subscriptions = z.record(z.number());

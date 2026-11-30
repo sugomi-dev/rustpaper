@@ -17,13 +17,17 @@ stores, every command reply validated with Zod.
   (`WallpaperEntry`, `Settings`, `PropertiesView`, the Workshop protocol);
   `src/api/tauri.ts`: typed wrappers of the commands, which reject with
   the Rust error string or on a reply that doesn't match its schema.
-- `src/store/`: `library` (wallpapers, selection, search, order,
-  unsubscribe), `settings` (volume, autostart, theme from wallpaper,
-  animated lock screen),
-  `workshop` (queries, subscriptions, download polling), `toast`.
-- `src/components/`: `LibraryView`, `PropertiesPanel` + `PropertyControl`
-  (one control per WE property type), `WorkshopView`, `PerformanceView`,
-  shared pieces in `common.tsx`.
+- `src/store/`: `library` (wallpapers, selection, search, order, kind
+  chips, the inspector's tab, unsubscribe), `settings` (volume, autostart,
+  theme from wallpaper, animated lock screen), `roles` (where each
+  wallpaper shows), `workshop` (queries, subscriptions, download polling),
+  `toast`.
+- `src/App.tsx`: the sidebar (pages, engine status, volume) and the page
+  shown. `src/components/`: `LibraryView`, `PropertiesPanel` (the
+  inspector) + `PropertyControl` (one control per WE property type),
+  `WorkshopView`, `PerformanceView`, `SettingsView`, shared pieces in
+  `common.tsx` (buttons, `Switch`, `Segmented`, `PageHeader`, `Section` /
+  `SettingRow`).
 - `src/lib/properties.ts`: labels, color conversion and the `condition`
   parser, pure and unit-tested (`npm test`, vitest). Author texts are
   rendered as React text, never HTML; conditions are parsed, never
@@ -38,11 +42,38 @@ build. `RUSTPAPER_UI_DIST=<dir>` uses a prebuilt bundle. Working on the UI
 alone: `cd ui && npm run dev` (the Tauri commands need the real app; the
 page loads, but the API calls fail outside it).
 
+## Layout
+
+A sidebar and pages, like most desktop apps (the old single header mixed
+the Library's search with app-wide switches):
+
+- **Sidebar**: the Rustpaper mark and wordmark, the pages (Library with its
+  count, Workshop, Performance, Settings), and at the bottom whether an
+  engine shows the wallpapers (`engine_status`: the service is active, or
+  the selector's own child runs; polled every 5 s) and the volume.
+- **Library**: search (`/` focuses it), order, chips by kind (All, Scenes,
+  Videos, Web, In use, with counts for the current search), the grid, and
+  the **inspector** of the selected wallpaper: preview, title, and tabs
+  Apply / Customize / About (the tab is kept while selecting other
+  wallpapers).
+- **Performance**: what Wallpaper Engine renders and when it pauses.
+- **Settings**: General (start on login, animated lock screen, theme from
+  wallpaper), the screensaver, and how Rustpaper runs Wallpaper Engine.
+
+The icon (`icons/icon.svg`, PNGs exported with `rsvg-convert`; the same
+file is the sidebar's mark) follows the sugomi organization's brand
+(`sugomi-dev/.github`, `brand/`): lime `#7ae01e` on ink `#0f110e`, one
+paper `#f2f5ee` accent, drawn like erdraw's. It is a sheet of paper with a
+landscape (the name) and the banner's slanted bars behind it (a wallpaper
+that moves); the wordmark is JetBrains Mono, extra bold italic, lower
+case. The rest of the UI follows the Omarchy theme (below).
+
 ## Desktop look (Hyprland / Omarchy)
 
 - **No title bar under Hyprland**, like Omarchy's own apps: tauri.conf.json
   opens the window with `decorations: false`, so Hyprland's border,
-  rounding, shadow and opacity apply and the UI header is the top of the
+  rounding, shadow and opacity apply and the sidebar and page headers are
+  the top of the
   window (`data-tauri-drag-region` on its empty parts drags a floating
   window; capability `core:window:allow-start-dragging`). Outside Hyprland
   (no `HYPRLAND_INSTANCE_SIGNATURE`) setup turns the toolkit decorations
@@ -61,9 +92,9 @@ page loads, but the API calls fail outside it).
 
 ## Desktop theme from the wallpaper (like Aether)
 
-With **Theme from wallpaper** on (header, Omarchy only, off by default), every
-applied wallpaper also themes the whole desktop; **Use as theme** in the
-panel does it once.
+With **Theme from wallpaper** on (Settings, Omarchy only, off by default),
+every applied wallpaper also themes the whole desktop; **Use its colors as
+the desktop theme** (the inspector's Apply tab) does it once.
 
 - `src/palette.rs` (pure, unit-tested): the preview image (downscaled to
   160 px) -> dominant colors by k-means in OKLab -> an Omarchy v4 palette in
@@ -95,31 +126,33 @@ The engine binary is the one next to the selector
 
 - Lists every folder with a `project.json` in the Steam Workshop folder and the
   test corpus (`rustpaper_core::paths::wallpaper_dirs`), sorted by title, with
-  a search box. Previews are served through Tauri's asset protocol; the
+  a search box and chips by kind. Previews are served through Tauri's asset protocol; the
   allowed scope is set at startup to exactly those folders.
-- Clicking a card selects it and opens its panel; nothing changes on screen
-  until it is applied ("Apply to", below), so a lock screen or screensaver
+- Clicking a card selects it and opens its inspector; nothing changes on
+  screen until it is applied (the Apply tab, below), so a lock screen or screensaver
   wallpaper never passes through the desktop first (picking one used to
   apply it to the desktop, then "Use for" moved it: the desktop changed
-  each time). A double click applies it to the panel's target. Every type
+  each time). A double click applies it to the Apply tab's target. Every type
   is supported: the real Wallpaper Engine plays it (docs/ENGINE.md).
 - Each card carries where the wallpaper is used ("Desktop · DP-1", "Lock
-  screen", "Screensaver"...).
+  screen", "Screensaver"...) over its preview.
 
 ## Where each wallpaper shows (desktop, lock screen, screensaver)
 
-The panel's **Apply to** menu and **Apply** button put the selected
-wallpaper:
+The inspector's **Apply** tab lists every place the selected wallpaper can
+go, each with what it shows now ("Now: Sunset", "Now: same as the
+desktop"), and **Apply** puts it on the chosen one:
 - on the **desktop** of every monitor (the default), or of one monitor;
 - on the **lock screen** (docs/LOCKSCREEN.md);
 - as the **screensaver** of every monitor, or of one.
 
 Per-monitor entries appear with more than one monitor; the names come from
-`rustpaper outputs` (the engine's desktop adapter). The target is
-remembered (local storage) while it exists, so several wallpapers go to the
-lock screen in a row without choosing again; where the wallpaper already
-is, the entry reads "(current)" and Apply "Applied". Below the menu, the
-places it is used, each removable with ×: the fallback then shows. Each
+`rustpaper outputs` (the engine's desktop adapter), and the entries for all
+monitors then read "every screen". The target is remembered (local
+storage) while it exists, so several wallpapers go to the lock screen in a
+row without choosing again; where the wallpaper already is, the entry says
+"Now: this one" and Apply "Applied". Below, "In use on" lists the places
+it is used, each removable with ×: the fallback then shows. Each
 role falls back to the next: a monitor's screensaver -> the screensaver for
 all -> that monitor's desktop -> the desktop for all; the lock screen ->
 the desktop. The desktop for all cannot be removed: everything falls back
@@ -131,13 +164,13 @@ the desktop's; while idle the screensaver's, raised over every window;
 while the lock screen shows the frames, the lock's. A window is reloaded
 only when its wallpaper changes.
 
-**Screensaver** (Performance tab): on/off and the delay in minutes
+**Screensaver** (Settings): on/off and the delay in minutes
 (default 2.5, Omarchy's). Picking a screensaver wallpaper turns it on. On
 Omarchy, while it is on, Omarchy's own screensaver is off (shell.json
 `idle.screensaver` set to 0, restored when it is turned off; the lock
 adapter does it, docs/LOCKSCREEN.md).
 
-## Customization panel
+## Customization (the Customize tab)
 
 Built from `general.properties` of project.json, in WE's `order`:
 
@@ -213,19 +246,19 @@ Built from `general.properties` of project.json, in WE's `order`:
   engine (`rustpaper --service`, handed over after 2.5 s), and "Start on
   login" reports an error.
 - Closing the selector leaves the wallpaper running (systemd owns it).
-- **Animated lock screen** (header checkbox) = `rustpaper lock-setup
+- **Animated lock screen** (Settings switch) = `rustpaper lock-setup
   enable|disable`: the engine's lock adapter routes the desktop's lock
   triggers to Rustpaper's lock screen (Omarchy: lock key, lid, menu, idle,
-  suspend), or gives them back. The checkbox shows `lock-setup status
+  suspend), or gives them back. The switch shows `lock-setup status
   --json`; the toast shows what the engine says (on desktops without an
   Omarchy-like setup, what to point at `rustpaper lock`).
   docs/LOCKSCREEN.md has the rest.
-- **Volume** (header slider, 0..100, default 100): mpv plays at it and the
+- **Volume** (sidebar slider, 0..100, default 100): mpv plays at it and the
   engine sets it on Wallpaper Engine's audio streams in the sound server
   (WE has no volume command, docs/ENGINE.md); 0 mutes. Applied on release
   of the slider.
 
-## Performance tab
+## Performance and Settings pages
 
 Like WE's own Performance settings, drawn from data
 (`rustpaper_core::performance`): adding a WE setting is one table entry, no
@@ -266,7 +299,7 @@ UI code.
   PATH); without it, or without the private stage, WE plays them anyway.
   Applied with a reload, in place.
 
-- **Wallpaper Engine.** How the engine runs WE:
+- **Wallpaper Engine** (Settings). How the engine runs WE:
   - *Steam launch option*: set, set for another Rustpaper binary
     ("Outdated", e.g. a dev build's), or not set
     (`rustpaper_core::steam::launch_option_engines`). "Set up Steam" runs
@@ -284,12 +317,16 @@ UI code.
     WE without network inside the sandbox. Needs the sandbox; the engine
     restarts WE to apply it.
 
-  The section's clicks have component tests (`PerformanceView.test.tsx`,
+  The section's clicks have component tests (`SettingsView.test.tsx`,
   jsdom and Testing Library, the commands mocked): setting up Steam (and
   its error), the stage choice, the sandbox and network switches.
 
-`RUSTPAPER_SELECTOR_TAB=library|store|performance` opens the selector on a
-tab (screenshots, launcher shortcuts).
+The inspector has component tests too (`PropertiesPanel.test.tsx`): the
+targets with what each shows, applying to the chosen one, the Customize and
+About tabs.
+
+`RUSTPAPER_SELECTOR_TAB=library|store|performance|settings` opens the
+selector on a page (screenshots, launcher shortcuts).
 
 ## Workshop tab (store)
 
@@ -319,16 +356,16 @@ helper `crates/rustpaper-workshop`).
   still there 30 s after unsubscribing), so the selector deletes
   `<workshop>/<id>` itself (numeric ids only) and reloads the Library.
 - Web items can be subscribed but are marked as not running yet.
-- **Library order** (header, remembered in localStorage): title, or
-  **Recently subscribed**. Steam keeps no subscription time on disk
+- **Library order** (next to the Library's search, remembered in
+  localStorage): A–Z, or **Newest** (the most recently subscribed first). Steam keeps no subscription time on disk
   (appworkshop_431960.acf's `timetouched` changes on every update check),
   so the times come from the helper's `subscriptions` command (Steam's
   subscriptions list, `time_added_to_user_list`, every page). Subscribed
   items come first by that time, then folders without an active
   subscription (old installs) by folder creation time; without Steam,
   everything is by folder creation time (the download).
-- **Unsubscribe in the Library**: the panel of a Workshop item has an
-  Unsubscribe button (two clicks: the folder is deleted). Refused for the
+- **Unsubscribe in the Library**: the inspector's About tab of a Workshop
+  item has an Unsubscribe button (two clicks: the folder is deleted). Refused for the
   wallpaper on screen, whose files the engine may still read (videos
   stream from disk).
 - Steam callbacks must not start new Steam calls (steamworks-rs holds the

@@ -41,8 +41,9 @@ with the measurement or observation that justified it.
 - `docs/ENGINE.md`: the architecture (core, private stage, desktop
   adapters), how the engine drives WE and Steam, every WE / Steam /
   compositor quirk it works around, measurements, known gaps.
-- `docs/SELECTOR.md`: gallery, customization panel, engine service,
-  Performance tab, persistence.
+- `docs/SELECTOR.md`: layout (sidebar, inspector, pages) and identity,
+  gallery, customization, engine service, Performance and Settings pages,
+  persistence.
 - `docs/LOCKSCREEN.md`: the animated lock screen: the lock, the frame
   feed, the daemon, the lock adapters (Omarchy, generic), what was
   verified.
@@ -184,7 +185,8 @@ journalctl --user -u rustpaper -f           # its log
 - Wayland/WE/UI: verify live by screenshotting with `grim -o <output>`
   (headless outputs too) and checking `hyprctl clients -j` /
   `hyprctl monitors -j`. The selector can open on a tab
-  (`RUSTPAPER_SELECTOR_TAB=performance`) on a headless output for
+  (`RUSTPAPER_SELECTOR_TAB=performance`, or `library`, `store`,
+  `settings`) on a headless output for
   screenshots.
 - Stages without WE: `RUSTPAPER_NO_WE=1` runs only the stage and the
   mirror; `scripts/stage-test-window.py rustpaper-<output> W H secs` (with

@@ -57,7 +57,7 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   copy, no rendering of its own. The socket is per Wayland display and only
   accepts peers of the same uid.
 - **Its own wallpaper:** the selector can give the lock screen a
-  wallpaper of its own ("Apply to → Lock screen"). When the lock connects,
+  wallpaper of its own (Apply → Lock screen). When the lock connects,
   the engine loads it into WE's windows and gives each monitor its desktop
   wallpaper back on unlock (docs/ENGINE.md, "What each monitor shows").
   WE needs 1-3 s to load it: until then the lock shows the desktop's.
@@ -192,7 +192,7 @@ layout, lock 1Password, stop the screensaver.
 
 ## Using it
 
-- Selector: **Animated lock screen** in the header (`rustpaper lock-setup
+- Selector: **Animated lock screen** in Settings (`rustpaper lock-setup
   enable|disable`).
 - By hand: `rustpaper lock-setup enable|disable|status [--json]`;
   `rustpaper lock` locks now.

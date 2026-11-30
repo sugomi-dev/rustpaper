@@ -61,3 +61,27 @@ export function resolveTarget(key: string | null, r: RolesView): Placement {
   const want = key ? parsePlacementKey(key) : null;
   return (want && all.find((t) => placementKey(t) === placementKey(want))) ?? all[0];
 }
+
+/// A target's name in the Apply list: with several monitors, the entries
+/// for all of them say so (next to the per-monitor ones).
+export function targetName(t: Pick<Placement, "role" | "output" | "label">, r: RolesView): string {
+  if (t.output === null && t.role !== "lock" && r.outputs.length > 1) return `${t.label} · every screen`;
+  return t.label;
+}
+
+/// What a target shows now: the wallpaper chosen for it, or (null) the
+/// fallback it takes, in words.
+export function shownAt(t: Pick<Placement, "role" | "output">, r: RolesView): { id: string | null; fallback: string } {
+  switch (t.role) {
+    case "desktop":
+      return t.output === null
+        ? { id: r.desktop, fallback: "nothing yet" }
+        : { id: r.monitors[t.output] ?? null, fallback: "same as every screen" };
+    case "lock":
+      return { id: r.lock, fallback: "same as the desktop" };
+    case "screensaver":
+      return t.output === null
+        ? { id: r.screensaver.all, fallback: "same as the desktop" }
+        : { id: r.screensaver.monitors[t.output] ?? null, fallback: "same as the screensaver for every screen" };
+  }
+}

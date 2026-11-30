@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { RolesView } from "../api/schemas";
-import { parsePlacementKey, placementKey, placementsOf, removable, resolveTarget, targets } from "./roles";
+import {
+  parsePlacementKey,
+  placementKey,
+  placementsOf,
+  removable,
+  resolveTarget,
+  shownAt,
+  targetName,
+  targets,
+} from "./roles";
 
 const roles = (over: Partial<RolesView> = {}): RolesView => ({
   outputs: [
@@ -54,5 +63,29 @@ describe("wallpaper roles", () => {
     expect(resolveTarget("desktop:DP-1", one).label).toBe("Desktop");
     expect(resolveTarget(null, roles()).label).toBe("Desktop");
     expect(resolveTarget("evil:x", roles()).label).toBe("Desktop");
+  });
+
+  it("names the targets for every screen when there are several", () => {
+    expect(targets(roles()).map((t) => targetName(t, roles()))).toEqual([
+      "Desktop · every screen",
+      "Desktop · HDMI-A-1",
+      "Desktop · DP-1",
+      "Lock screen",
+      "Screensaver · every screen",
+      "Screensaver · HDMI-A-1",
+      "Screensaver · DP-1",
+    ]);
+    const one = roles({ outputs: [{ name: "eDP-1", width: 1920, height: 1200 }] });
+    expect(targets(one).map((t) => targetName(t, one))).toEqual(["Desktop", "Lock screen", "Screensaver"]);
+  });
+
+  it("says what each target shows, or what it falls back to", () => {
+    const r = roles({ lock: null });
+    expect(shownAt({ role: "desktop", output: null }, r)).toEqual({ id: "a", fallback: "nothing yet" });
+    expect(shownAt({ role: "desktop", output: "DP-1" }, r).id).toBe("b");
+    expect(shownAt({ role: "desktop", output: "HDMI-A-1" }, r)).toEqual({ id: null, fallback: "same as every screen" });
+    expect(shownAt({ role: "lock", output: null }, r)).toEqual({ id: null, fallback: "same as the desktop" });
+    expect(shownAt({ role: "screensaver", output: "HDMI-A-1" }, r).id).toBe("b");
+    expect(shownAt({ role: "screensaver", output: "DP-1" }, r).fallback).toBe("same as the screensaver for every screen");
   });
 });

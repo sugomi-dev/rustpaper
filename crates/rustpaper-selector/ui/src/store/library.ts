@@ -8,6 +8,10 @@ import { useRoles } from "./roles";
 import { errorText, toast } from "./toast";
 
 export type SortMode = "title" | "subscribed";
+/// The chips above the grid: a kind, or the wallpapers in use somewhere.
+export type KindFilter = "all" | "scene" | "video" | "web" | "used";
+/// The inspector's tabs.
+export type PanelTab = "apply" | "customize" | "about";
 
 const SORT_KEY = "rp-lib-sort";
 function savedSort(): SortMode {
@@ -25,6 +29,10 @@ interface LibraryState {
   selectedId: string | null;
   search: string;
   sort: SortMode;
+  filter: KindFilter;
+  /// kept while switching wallpapers: customizing several in a row stays
+  /// on Customize
+  panelTab: PanelTab;
   /// Steam subscription times (unix s) once fetched for the "subscribed" order
   subTimes: Record<string, number> | null;
   load: () => Promise<void>;
@@ -37,6 +45,8 @@ interface LibraryState {
   applyToTarget: (w: Wallpaper) => Promise<void>;
   setSearch: (q: string) => void;
   setSort: (s: SortMode) => Promise<void>;
+  setFilter: (f: KindFilter) => void;
+  setPanelTab: (t: PanelTab) => void;
   unsubscribe: (w: Wallpaper) => Promise<boolean>;
 }
 
@@ -59,6 +69,8 @@ export const useLibrary = create<LibraryState>((set, get) => ({
   selectedId: null,
   search: "",
   sort: savedSort(),
+  filter: "all",
+  panelTab: "apply",
   subTimes: null,
   load: async () => {
     try {
@@ -99,6 +111,8 @@ export const useLibrary = create<LibraryState>((set, get) => ({
     await assign(w.id, w.title, t.role, t.output);
   },
   setSearch: (search) => set({ search }),
+  setFilter: (filter) => set({ filter }),
+  setPanelTab: (panelTab) => set({ panelTab }),
   setSort: async (sort) => {
     try {
       localStorage.setItem(SORT_KEY, sort);
@@ -121,12 +135,26 @@ export const useLibrary = create<LibraryState>((set, get) => ({
   },
 }));
 
-/// Search + order, as shown in the grid.
-export function visibleWallpapers(s: Pick<LibraryState, "wallpapers" | "search" | "sort" | "subTimes">): Wallpaper[] {
-  const q = s.search.trim().toLowerCase();
-  const shown = s.wallpapers.filter(
-    (w) => !q || w.title.toLowerCase().includes(q) || w.id.includes(q),
-  );
+/// The wallpaper matches the search box.
+export function matchesSearch(w: Wallpaper, search: string): boolean {
+  const q = search.trim().toLowerCase();
+  return !q || w.title.toLowerCase().includes(q) || w.id.includes(q);
+}
+
+/// The wallpaper matches a chip; `used`: the ids in use somewhere.
+export function matchesFilter(w: Wallpaper, filter: KindFilter, used: ReadonlySet<string>): boolean {
+  if (filter === "all") return true;
+  if (filter === "used") return used.has(w.id);
+  return w.kind === filter;
+}
+
+/// Search + chip + order, as shown in the grid.
+export function visibleWallpapers(
+  s: Pick<LibraryState, "wallpapers" | "search" | "sort" | "subTimes"> & { filter?: KindFilter },
+  used: ReadonlySet<string> = new Set(),
+): Wallpaper[] {
+  const filter = s.filter ?? "all";
+  const shown = s.wallpapers.filter((w) => matchesSearch(w, s.search) && matchesFilter(w, filter, used));
   if (s.sort !== "subscribed") return shown; // backend sends title order
   // Steam's subscriptions first (by subscription time), then folders without
   // an active subscription (old installs) by download date

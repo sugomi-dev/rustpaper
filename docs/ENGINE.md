@@ -110,7 +110,7 @@ and constant repairs. The private stage is Rustpaper's own instead:
   driver can too (not wired to WE's launch).
 
 Choosing it: `state.json` `stage` (`auto`, `desktop` or `private`; the
-selector's Performance tab), or `--stage`. `auto` picks the private stage
+selector's Settings page), or `--stage`. `auto` picks the private stage
 once WE's launch option is set up, or when the desktop adapter has no stage
 of its own. The stage is set up at startup, so a reload that changes it
 (or an `auto` engine on a desktop stage seeing the launch option appear,
@@ -350,7 +350,7 @@ GPU 36.6% -> 38.2% (noise). The first start on GE-Proton takes about 2
 minutes (Steam runs WE's install script and `wineboot` updates the prefix
 to GE's Wine; the engine's start timeout fires once and it asks again);
 later switches pause the wallpaper for 30 s to a minute. Hence an
-opt-in (`rustpaper we-proton enable`, Performance tab), off by default.
+opt-in (`rustpaper we-proton enable`, the selector's Settings page), off by default.
 With it on, `we-launch` sets `WAYLAND_DISPLAY` to the stage's socket and
 `PROTON_ENABLE_WAYLAND=1` and removes `DISPLAY`, and the engine checks
 WE's `WAYLAND_DISPLAY` (not its `DISPLAY`) to know it runs on the stage;
@@ -597,7 +597,7 @@ default: in WE's mount namespace `/home` was mounted as is, so a wallpaper
 could read `~/.ssh` or a browser profile through `Z:\home\...`.
 
 The launch option therefore starts WE with `PRESSURE_VESSEL_SHARE_HOME=0`
-(state.json `sandbox`, on by default; the selector's Performance tab).
+(state.json `sandbox`, on by default; the selector's Settings page).
 pressure-vessel then mounts a private home
 (`~/.var/app/com.steampowered.App431960`) over `/home/<user>` and shares
 only what Steam needs (its install, WE's install, prefix and shader cache)
