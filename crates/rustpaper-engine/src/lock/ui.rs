@@ -16,13 +16,21 @@ use super::adapter::Theme;
 pub const PANEL: (u32, u32) = (560, 420);
 
 /// The power buttons' row (logical pixels, panel-relative): top, height,
-/// width of each, gap between them.
-const BUTTONS: (f32, f32, f32, f32) = (372.0, 34.0, 136.0, 12.0);
+/// widest a button gets, gap between them, margin to the panel's sides.
+const BUTTONS: (f32, f32, f32, f32, f32) = (372.0, 34.0, 136.0, 12.0, 16.0);
 
-/// Button `i` of `n`: (x, y, w, h) in logical pixels.
+/// The card behind the panel's content when the compositor blurs what is
+/// behind it (ext-background-effect): the whole panel, rounded by
+/// [`CARD_RADIUS`].
+pub const CARD_RADIUS: f32 = 28.0;
+
+/// Button `i` of `n`: (x, y, w, h) in logical pixels. Narrower than the
+/// widest when that many would not fit (four with "Switch user").
 fn button_rect(i: usize, n: usize) -> (f32, f32, f32, f32) {
-    let (top, h, w, gap) = BUTTONS;
-    let total = w * n as f32 + gap * (n.saturating_sub(1)) as f32;
+    let (top, h, widest, gap, margin) = BUTTONS;
+    let gaps = gap * (n.saturating_sub(1)) as f32;
+    let w = widest.min((PANEL.0 as f32 - 2.0 * margin - gaps) / n.max(1) as f32);
+    let total = w * n as f32 + gaps;
     let x0 = (PANEL.0 as f32 - total) / 2.0;
     (x0 + (w + gap) * i as f32, top, w, h)
 }
@@ -64,6 +72,30 @@ pub struct PanelState<'a> {
     /// The fingerprint reader's last message, when it is in use.
     pub fingerprint: Option<&'a str>,
     pub buttons: &'a [Button<'a>],
+    /// A translucent card behind it all: the compositor blurs the wallpaper
+    /// behind the panel ([`card_region`]).
+    pub card: bool,
+}
+
+/// The card's outline as rectangles (logical, panel-relative) for the blur
+/// region: wl_region only adds rectangles, so each rounded corner is a few
+/// strips (8 per corner, each inset as far as the curve reaches in it).
+pub fn card_region() -> Vec<(i32, i32, i32, i32)> {
+    const STRIPS: i32 = 8;
+    let (w, h) = (PANEL.0 as i32, PANEL.1 as i32);
+    let r = CARD_RADIUS;
+    let strip = (r / STRIPS as f32).ceil() as i32;
+    let mut rects = vec![(0, strip * STRIPS, w, h - 2 * strip * STRIPS)];
+    for k in 0..STRIPS {
+        // the strip's outer row is where the curve is furthest in: inset
+        // there, so the blur never shows past the card's corner
+        let dy = (r - (k * strip) as f32).max(0.0);
+        let inset = (r - (r * r - dy * dy).max(0.0).sqrt()).ceil() as i32;
+        let top = k * strip;
+        rects.push((inset, top, w - 2 * inset, strip));
+        rects.push((inset, h - top - strip, w - 2 * inset, strip));
+    }
+    rects
 }
 
 pub struct Panel {
@@ -96,6 +128,18 @@ impl Panel {
         let fg = self.theme.foreground;
         let shadow = [0, 0, 0];
         let cx = w as f32 / 2.0;
+
+        if st.card
+            && let Some(path) = rounded(0.0, 0.0, w as f32, h as f32, s(CARD_RADIUS))
+        {
+            pm.fill_path(
+                &path,
+                &paint(self.theme.background, 0.35),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
 
         if let Some(font) = &self.font {
             // a soft shadow keeps the text readable on any wallpaper
@@ -453,11 +497,16 @@ mod tests {
                 armed: true,
             },
         ];
-        for (status, typed, caps) in [
-            (Status::Idle, 0, false),
-            (Status::Idle, 5, true),
-            (Status::Checking, 5, false),
-            (Status::Failed("Authentication failure".into()), 0, false),
+        for (status, typed, caps, card) in [
+            (Status::Idle, 0, false, false),
+            (Status::Idle, 5, true, true),
+            (Status::Checking, 5, false, false),
+            (
+                Status::Failed("Authentication failure".into()),
+                0,
+                false,
+                true,
+            ),
         ] {
             let pm = panel
                 .draw(
@@ -470,6 +519,7 @@ mod tests {
                         user: Some("vini"),
                         fingerprint: Some("Place your finger on the reader"),
                         buttons: &buttons,
+                        card,
                     },
                     1.5,
                 )
@@ -484,7 +534,7 @@ mod tests {
 
     #[test]
     fn buttons_are_hit_where_drawn() {
-        for n in 1..=3 {
+        for n in 1..=4 {
             for i in 0..n {
                 let (x, y, w, h) = button_rect(i, n);
                 let centre = (f64::from(x + w / 2.0), f64::from(y + h / 2.0));
@@ -494,6 +544,29 @@ mod tests {
         }
         assert_eq!(button_at(3, 280.0, 100.0), None, "the clock is no button");
         assert_eq!(button_at(0, 280.0, 390.0), None);
+    }
+
+    #[test]
+    fn card_region_stays_inside_the_rounded_card() {
+        let (w, h) = (PANEL.0 as f32, PANEL.1 as f32);
+        let r = CARD_RADIUS;
+        let inside = |x: f32, y: f32| {
+            // distance into the nearest corner's square, then the circle
+            let cx = x.clamp(r, w - r);
+            let cy = y.clamp(r, h - r);
+            (x - cx).powi(2) + (y - cy).powi(2) <= r * r + 0.01
+        };
+        let rects = card_region();
+        let mut area = 0;
+        for (x, y, rw, rh) in &rects {
+            area += rw * rh;
+            for (px, py) in [(*x, *y), (x + rw, *y), (*x, y + rh), (x + rw, y + rh)] {
+                assert!(inside(px as f32, py as f32), "({px},{py}) of {rects:?}");
+            }
+        }
+        // and covers nearly all of it (the corners lose under 3%)
+        let card = w * h - (4.0 - std::f32::consts::PI) * r * r;
+        assert!(area as f32 > card * 0.97, "{area} of {card}");
     }
 
     #[test]

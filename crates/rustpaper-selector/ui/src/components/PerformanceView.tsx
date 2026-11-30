@@ -140,13 +140,19 @@ const STAGE_LABEL: Record<StageChoice, string> = {
   desktop: "Desktop stage",
 };
 
+/// What the sandbox leaves visible (docs/ENGINE.md, "The sandbox"): Steam's
+/// runtime has no switch for these.
+export const SANDBOX_LIMITS =
+  "It still sees Steam's own files (including your Steam login), /tmp, /mnt, /media, /srv and /opt.";
+
 /// How Rustpaper runs Wallpaper Engine: its Steam launch option (what the
 /// private stage and the sandbox need), where its windows live, and its
 /// sandbox.
-function WallpaperEngineSection({ view }: { view: View }) {
+export function WallpaperEngineSection({ view }: { view: View }) {
   const [launch, setLaunch] = useState(view.launch_option);
   const [stage, setStageState] = useState<StageChoice>(view.stage);
   const [sandbox, setSandboxState] = useState(view.sandbox);
+  const [offline, setOfflineState] = useState(view.offline);
   const [busy, setBusy] = useState(false);
 
   const setupSteam = async () => {
@@ -173,6 +179,15 @@ function WallpaperEngineSection({ view }: { view: View }) {
     setSandboxState(next);
     api.setSandbox(next).then(
       () => toast(next ? "Sandbox on: Wallpaper Engine restarts in it" : "Sandbox off: Wallpaper Engine restarts"),
+      (e) => toast(`Error: ${errorText(e)}`),
+    );
+  };
+
+  const changeOffline = (next: boolean) => {
+    setOfflineState(next);
+    api.setOffline(next).then(
+      () =>
+        toast(next ? "Network cut: Wallpaper Engine restarts without it" : "Network back: Wallpaper Engine restarts"),
       (e) => toast(`Error: ${errorText(e)}`),
     );
   };
@@ -219,7 +234,7 @@ function WallpaperEngineSection({ view }: { view: View }) {
         label="Sandbox"
         hint={
           launch.set
-            ? "Workshop wallpapers run code (scripts, web pages). In the sandbox Wallpaper Engine gets its own home folder: it sees the Steam library, not your files. Changing it restarts Wallpaper Engine."
+            ? `Workshop wallpapers run code (scripts, web pages). In the sandbox Wallpaper Engine gets its own home folder: it sees the Steam library, not your files. ${SANDBOX_LIMITS} Changing it restarts Wallpaper Engine.`
             : "Needs the Steam launch option."
         }
       >
@@ -231,6 +246,24 @@ function WallpaperEngineSection({ view }: { view: View }) {
             onChange={(e) => changeSandbox(e.currentTarget.checked)}
           />
           {sandbox ? "On" : "Off"}
+        </label>
+      </SettingRow>
+      <SettingRow
+        label="Network"
+        hint={
+          launch.set && sandbox
+            ? "Wallpaper Engine's network inside the sandbox. Cut it and wallpaper code can send nothing anywhere; web wallpapers that fetch feeds or weather show nothing new. Changing it restarts Wallpaper Engine."
+            : "Needs the sandbox."
+        }
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={offline}
+            disabled={!launch.set || !sandbox}
+            onChange={(e) => changeOffline(e.currentTarget.checked)}
+          />
+          {offline ? "Cut" : "Allowed"}
         </label>
       </SettingRow>
     </Section>

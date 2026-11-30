@@ -255,6 +255,22 @@ impl Stage for Sway {
         ));
     }
 
+    fn rest(&self, out: &Output, resting: bool) {
+        let ws = window_title(&out.name);
+        let headless = request(GET_WORKSPACES, "")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|x| x.get("name").and_then(|n| n.as_str()) == Some(&ws))
+            .and_then(|x| x.get("output")?.as_str().map(String::from));
+        if let Some(h) = headless.filter(|h| *h != out.name) {
+            command(&format!(
+                "output {h} power {}",
+                if resting { "off" } else { "on" }
+            ));
+        }
+    }
+
     fn tend(&self, out: &Output) -> bool {
         let ws = window_title(&out.name);
         let Some(tree) = request(GET_TREE, "") else {

@@ -6,6 +6,12 @@
 //! a polkit agent's password dialog, which cannot show above the lock, so
 //! those stay hidden. Rebooting from the lock gives away nothing a power
 //! button would not.
+//!
+//! "Switch user" shows the display manager's greeter beside this locked
+//! session, when the display manager can: LightDM (and its forks) put their
+//! seat on the session's environment (`XDG_SEAT_PATH`) and answer
+//! `SwitchToGreeter` there. Display managers without that interface (GDM's
+//! is private to GNOME Shell, Omarchy logs in without one) get no button.
 
 use std::time::Duration;
 
@@ -20,9 +26,16 @@ pub enum Action {
     Suspend,
     Reboot,
     PowerOff,
+    SwitchUser,
 }
 
+/// LightDM's D-Bus name and seat interface.
+const DISPLAY_MANAGER: &str = "org.freedesktop.DisplayManager";
+const SEAT: &str = "org.freedesktop.DisplayManager.Seat";
+
 impl Action {
+    /// logind's actions, in the order the panel shows them (after Switch
+    /// user, when there is one).
     pub const ALL: [Action; 3] = [Action::Suspend, Action::Reboot, Action::PowerOff];
 
     pub fn label(self) -> &'static str {
@@ -30,6 +43,7 @@ impl Action {
             Action::Suspend => "Suspend",
             Action::Reboot => "Restart",
             Action::PowerOff => "Shut down",
+            Action::SwitchUser => "Switch user",
         }
     }
 
@@ -39,19 +53,30 @@ impl Action {
             Action::Suspend => "Suspend",
             Action::Reboot => "Reboot",
             Action::PowerOff => "PowerOff",
+            Action::SwitchUser => "SwitchToGreeter",
         }
     }
 }
 
-/// What logind lets this session do without asking. Debug builds take
-/// `RUSTPAPER_LOCK_POWER=suspend,reboot,poweroff` instead (nested tests, so
-/// a click never reaches the real machine).
+/// The display manager's seat (`XDG_SEAT_PATH`), when it answers there.
+fn greeter_seat(conn: &Connection) -> Option<dbus::Path<'static>> {
+    let path = dbus::Path::new(std::env::var("XDG_SEAT_PATH").ok()?).ok()?;
+    let seat = conn.with_proxy(DISPLAY_MANAGER, path.clone(), TIMEOUT);
+    use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
+    let can: bool = seat.get(SEAT, "CanSwitch").ok()?;
+    can.then_some(path)
+}
+
+/// What this session may do without asking: logind's actions, and Switch
+/// user when the display manager offers it. Debug builds take
+/// `RUSTPAPER_LOCK_POWER=suspend,reboot,poweroff,switchtogreeter` instead
+/// (nested tests, so a click never reaches the real machine).
 pub fn available() -> Vec<Action> {
     if cfg!(debug_assertions)
         && let Ok(list) = std::env::var("RUSTPAPER_LOCK_POWER")
     {
-        return Action::ALL
-            .into_iter()
+        return std::iter::once(Action::SwitchUser)
+            .chain(Action::ALL)
             .filter(|a| list.split(',').any(|w| w.eq_ignore_ascii_case(a.method())))
             .collect();
     }
@@ -59,13 +84,14 @@ pub fn available() -> Vec<Action> {
         return Vec::new();
     };
     let manager = conn.with_proxy(LOGIN1, "/org/freedesktop/login1", TIMEOUT);
-    Action::ALL
+    let switch = greeter_seat(&conn).map(|_| Action::SwitchUser);
+    switch
         .into_iter()
-        .filter(|a| {
+        .chain(Action::ALL.into_iter().filter(|a| {
             let can: Result<(String,), _> =
                 manager.method_call(MANAGER, format!("Can{}", a.method()), ());
             can.is_ok_and(|(answer,)| answer == "yes")
-        })
+        }))
         .collect()
 }
 
@@ -77,6 +103,13 @@ pub fn run(action: Action) -> Result<(), String> {
         return Ok(());
     }
     let conn = Connection::new_system().map_err(|e| e.to_string())?;
+    if action == Action::SwitchUser {
+        let path = greeter_seat(&conn).ok_or("no display manager to switch to")?;
+        return conn
+            .with_proxy(DISPLAY_MANAGER, path, TIMEOUT)
+            .method_call::<(), _, _, _>(SEAT, action.method(), ())
+            .map_err(|e| format!("{}: {e}", action.method()));
+    }
     let manager = conn.with_proxy(LOGIN1, "/org/freedesktop/login1", TIMEOUT);
     manager
         .method_call::<(), _, _, _>(MANAGER, action.method(), (false,))

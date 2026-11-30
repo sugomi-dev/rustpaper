@@ -25,9 +25,20 @@
 //! Steam library stays shared (pressure-vessel always shares Steam's
 //! install), and we add what WE must reach: the Workshop folders (read
 //! only) and Rustpaper's cache (`we::cache_dir`: the media DLL and its
-//! files, the helper, the .bat files). `/tmp`, `/mnt`, `/media`, `/srv`
+//! files, the helper, the .bat files), and the wallpaper folders outside
+//! the Workshop that the engine plays (`rustpaper <dir>`: [`share_folders`],
+//! read only). `/tmp`, `/mnt`, `/media`, `/srv`
 //! and `/opt` stay shared: pressure-vessel has no switch for them, and the
 //! X sockets live in `/tmp`.
+//!
+//! With `offline` on too, WE also gets no network ([`cut_network`]): a
+//! network namespace of its own with only loopback, entered through an
+//! unprivileged user namespace that maps the user to itself. Everything WE
+//! needs locally talks over path sockets, which namespaces do not separate:
+//! X (`/tmp/.X11-unix`; libX11 tries the abstract socket first and falls back
+//! to the path), Wayland, PipeWire, wineserver, and Steam's IPC with the game
+//! (shared memory and sockets in `/tmp` and `/dev/shm`). pressure-vessel's
+//! bwrap nests its own user namespace inside ours.
 //!
 //! WE's audio never goes through Wine's PulseAudio driver ([`WeAudio`]).
 //! The watchdog pauses WE with SIGSTOP (we::set_paused), and a stopped
@@ -220,6 +231,100 @@ impl WeAudio {
 /// `we::sandboxed`).
 pub const SANDBOX_MARK: &str = "RUSTPAPER_SANDBOX";
 
+/// In the environment of a WE started without network: "1", or "failed"
+/// when the namespaces could not be made (WE then runs with network; the
+/// engine does not restart it again for that).
+pub const OFFLINE_MARK: &str = "RUSTPAPER_OFFLINE";
+
+/// Cuts this process (and what it execs) off the network: a user namespace
+/// mapping the user to itself, a network namespace with loopback up. Must
+/// run while single-threaded (unshare refuses a user namespace otherwise).
+fn cut_network() -> Result<(), String> {
+    // SAFETY: plain syscalls on our own process.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    // SAFETY: as above.
+    if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) } != 0 {
+        return Err(format!("unshare: {}", std::io::Error::last_os_error()));
+    }
+    let write = |file: &str, text: String| {
+        std::fs::write(format!("/proc/self/{file}"), text).map_err(|e| format!("{file}: {e}"))
+    };
+    // an unprivileged user namespace may map only its creator's ids, and
+    // its gid_map only once setgroups is denied
+    write("setgroups", "deny".into())?;
+    write("uid_map", format!("{uid} {uid} 1"))?;
+    write("gid_map", format!("{gid} {gid} 1"))?;
+    loopback_up()
+}
+
+/// Brings the new network namespace's `lo` up (it starts down; Chromium
+/// and Wine use loopback for some of their own plumbing).
+fn loopback_up() -> Result<(), String> {
+    // SAFETY: a socket only for the ioctls below, closed at the end.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(format!("socket: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: a zeroed ifreq holding "lo", read and written by the kernel.
+    let r = unsafe {
+        let mut ifr: libc::ifreq = std::mem::zeroed();
+        for (d, s) in ifr.ifr_name.iter_mut().zip(b"lo\0") {
+            *d = *s as libc::c_char;
+        }
+        let mut r = libc::ioctl(fd, libc::SIOCGIFFLAGS, &mut ifr);
+        if r == 0 {
+            ifr.ifr_ifru.ifru_flags |= libc::IFF_UP as libc::c_short;
+            r = libc::ioctl(fd, libc::SIOCSIFFLAGS, &ifr);
+        }
+        libc::close(fd);
+        r
+    };
+    if r != 0 {
+        return Err(format!("lo: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// In that environment too: the folders [`share_folders`] added, joined
+/// by ':' (the engine restarts WE when one it needs is missing).
+pub const SHARED_MARK: &str = "RUSTPAPER_SANDBOX_SHARED";
+
+/// `$XDG_RUNTIME_DIR/rustpaper/sandbox-share`: the folders the next WE's
+/// sandbox shares beyond the Workshop, one per line.
+fn shared_file() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("rustpaper/sandbox-share"))
+}
+
+/// The engine, before it starts WE: wallpaper folders outside the Workshop
+/// that WE must read (absolute; the sandbox shares them read only).
+pub fn share_folders(dirs: &[PathBuf]) {
+    let Some(file) = shared_file() else { return };
+    let text: String = dirs
+        .iter()
+        .map(|d| format!("{}\n", d.to_string_lossy()))
+        .collect();
+    if std::fs::read_to_string(&file).ok().as_deref() == Some(text.as_str()) {
+        return;
+    }
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = std::fs::write(&file, text) {
+        eprintln!("sandbox: {}: {e}", file.display());
+    }
+}
+
+/// What [`share_folders`] wrote: absolute folders that exist.
+fn shared_folders() -> Vec<PathBuf> {
+    let text = shared_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .unwrap_or_default();
+    text.lines()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .collect()
+}
+
 /// The sandbox's environment (module docs): a private home, plus `rw` and
 /// `ro` shared with WE, appended to the user's own lists (`current_rw`,
 /// `current_ro`: `PRESSURE_VESSEL_FILESYSTEMS_*`, colon-separated). Paths
@@ -264,7 +369,7 @@ fn sandbox_env(
 /// What the sandbox shares besides the Steam install: (read-write,
 /// read-only). WE's install is read-write (WE writes its config.json there,
 /// and `WE_DIR` may point outside the Steam library).
-fn sandbox_paths() -> (Vec<PathBuf>, Vec<PathBuf>) {
+fn sandbox_paths(shared: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut rw = Vec::new();
     if let Some(cache) = crate::we::cache_dir() {
         // pressure-vessel skips paths that do not exist
@@ -272,7 +377,9 @@ fn sandbox_paths() -> (Vec<PathBuf>, Vec<PathBuf>) {
         rw.push(cache);
     }
     rw.extend(rustpaper_core::paths::we_dir());
-    (rw, rustpaper_core::paths::wallpaper_dirs())
+    let mut ro = rustpaper_core::paths::wallpaper_dirs();
+    ro.extend(shared.iter().cloned());
+    (rw, ro)
 }
 
 pub fn run(command: &[String]) -> ! {
@@ -297,13 +404,27 @@ pub fn run(command: &[String]) -> ! {
         cmd.env_remove(k);
     }
     if state.sandbox {
-        let (rw, ro) = sandbox_paths();
-        let env = sandbox_env(
+        let shared = shared_folders();
+        let (rw, ro) = sandbox_paths(&shared);
+        let mut env = sandbox_env(
             &rw,
             &ro,
             std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").ok(),
             std::env::var("PRESSURE_VESSEL_FILESYSTEMS_RO").ok(),
         );
+        if !shared.is_empty() {
+            let list: Vec<_> = shared.iter().map(|p| p.to_string_lossy()).collect();
+            env.push((SHARED_MARK, list.join(":")));
+        }
+        if state.offline {
+            match cut_network() {
+                Ok(()) => env.push((OFFLINE_MARK, "1".into())),
+                Err(e) => {
+                    eprintln!("rustpaper we-launch: could not cut the network: {e}");
+                    env.push((OFFLINE_MARK, "failed".into()));
+                }
+            }
+        }
         eprintln!("rustpaper we-launch: Wallpaper Engine in its sandbox ({env:?})");
         for (k, v) in env {
             cmd.env(k, v);

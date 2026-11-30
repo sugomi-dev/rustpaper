@@ -134,9 +134,21 @@ file in memory and rewrites it on exit, so the command closes Steam
 Steam again. When WE runs on another display at engine start, the engine
 restarts it so Steam relaunches it onto the stage.
 
-Not yet: explicit sync (`wp_linux_drm_syncobj`) is not offered. XWayland
-then uses implicit sync, which showed no corruption on the NVIDIA driver in
-the tests.
+**Explicit sync** (`wp_linux_drm_syncobj_v1`, stage.rs). Offered when the
+render node of the user's compositor's GPU can wait on syncobjs with an
+eventfd (smithay's `supports_syncobj_eventfd`, Mutter's check; smithay's
+`backend_drm` feature). A commit with an acquire point waits (a commit
+blocker) until the GPU signalled it, so every buffer forwarded to the user's
+compositor is finished; its release point is signalled when the user's
+compositor released our use of it, or at once for a buffer shown nowhere.
+A client may commit the same buffer again before that (it waits on release
+points, not on `wl_buffer.release`): each commit's point is kept and all
+are signalled on release. Losing one froze mpv's Vulkan swapchain for good
+(its IPC stopped answering) a few switches into the first test.
+`RUSTPAPER_NO_EXPLICIT_SYNC=1` turns it off. Verified (2026-11-29, RTX
+4060 Ti, Wine's Wayland driver): Wine's Vulkan swapchain and mpv commit
+with explicit sync ("a client commits with explicit sync"), both monitors
+at 60 fps, clean frames through a dozen wallpaper and video switches.
 
 **Pointer.** WE's wallpapers follow the cursor (parallax, eye tracking)
 and take clicks. With the private stage the mirror's layer surfaces take
@@ -155,7 +167,20 @@ input region, since the cursor would be undefined there). Verified on
 Hyprland with the Wayland driver: 十二时辰-SYKM 3496849678's sundial
 followed the mouse, and the clicks reached `rustpaper-HDMI-A-1`
 (2026-11-23). `RUSTPAPER_DEBUG_POINTER=1` logs the stage's leaves and
-buttons. Desktop stages keep the old behaviour (no input).
+buttons.
+
+On a **desktop stage** (`xpointer.rs`) WE's windows sit on hidden outputs
+of the user's compositor, where the user's pointer never goes. The mirror's
+surfaces take the pointer there too, and the engine sends WE's window
+synthetic X events (`SendEvent` to its creator, Wine, on WE's X server):
+motion, buttons, scrolls as buttons 4-7. Nothing is warped and nothing goes
+through XTest, so the user's pointer and other X clients are untouched.
+Wine's `GetCursorPos` asks the X server for the real pointer again once its
+own position is 100 ms old (win32u `NtUserGetCursorPos`), so the last
+position is sent again every 50 ms, a pixel apart in turns, while the
+pointer rests on a wallpaper. Verified on Hyprland (2026-11-29): the
+sundial of 3496849678 on DP-1 turned to the cursor at the top-left, then to
+the bottom-right, and stayed there 0.8 s later (past Wine's 100 ms).
 
 **Clicks on web wallpapers** (`we_helper.rs`,
 `crates/rustpaper-we-helper`). With the pointer forwarded, web wallpapers
@@ -298,8 +323,8 @@ monitor (with two monitors, half the WE cost). Different aspect ratios keep
 a window each: sharing would crop or stretch. Each WE buffer goes back to WE
 once every surface showing it (one bit per monitor's mirror and per
 monitor on the lock screen) released it. A window a monitor stops using is
-not closed (closing degrades WE, above): it keeps rendering what it had
-until WE restarts, and its frames are dropped. Verified on a nested Sway
+not closed (closing degrades WE, above): WE renders it at 160x90 from then
+on, and its frames are dropped (see "WE's leftover window renders small"). Verified on a nested Sway
 with two outputs (2026-11-23): one test window shown on both, the lock
 screen showing it on both, buffers flowing after an unlock.
 
@@ -376,7 +401,12 @@ A **watchdog** runs every 2 s. It lets the stage repair itself (`tend`:
 workspace and fullscreen state on desktop stages), and asks WE again for a
 window that is missing after 40 s. After two
 unanswered requests it restarts WE, which is also the cure for the degraded
-state above. It also applies the **Playback rules** (state.json, the
+state above. A degraded WE whose windows still exist is found by their rate
+(`health.rs`): a window that played at 15 fps or more and then, never
+paused and on the desktop the whole time, delivered under 4 fps for two
+minutes in a row restarts WE (at most every 15 minutes; a wallpaper slow
+from the start never counts). No false restart through the tests of
+2026-11-29 (an hour of switches, pauses, both stages). It also applies the **Playback rules** (state.json, the
 selector's Performance tab).
 - **Conditions**, per monitor (from the desktop adapter's `coverage`, and
   `power::on_battery`):
@@ -459,9 +489,28 @@ a monitor *renders* (the owner of a shared group, `share_plan`) in mpv:
   it on exit and on start (one killed while WE was stopped). Only with the
   private stage: nothing there pings its clients, while a desktop's
   compositor could flag a stopped window as not responding, so with a
-  desktop stage WE keeps rendering and only its audio is muted. Pausing is
+  desktop stage WE keeps rendering and only its audio is muted; the paused
+window's hidden output stops rendering instead (`Stage::rest`: Hyprland's
+DPMS of `RP-<output>`, Sway's `output ... power off`). The compositor then
+neither composites nor captures it: with HDMI-A-1's window resting the card
+went from 83.5 W to 75.4 W and Hyprland from 5.1% to 3.4% of a core, but
+WE went on rendering (85.6% CPU, its GPU share unchanged; XWayland paces a
+window without frame callbacks on a timer). Pausing is
   per renderer: each mpv pauses when every monitor it feeds is paused, WE
   when every monitor showing one of its windows is.
+- **WE's leftover window renders small.** WE's window of a monitor that
+  now plays a video (or shows another monitor's window) cannot be closed,
+  and WE kept rendering it at the monitor's size, shown nowhere. The
+  engine asks WE to open the same wallpaper in it again at 160x90
+  (`shrink_window`), and the stage drops its frames (`set_idle`). Resizing
+  the window from the stage did nothing: Wine's Wayland window went on
+  committing 1912x1046 buffers. Growing back needs the path spelled
+  differently (`...\.\project.json`): WE ignores a request for the
+  wallpaper its window already shows, size included, and the window stayed
+  160x90 (0 fps on its monitor). Measured (2026-11-29, 30 s averages): 4K
+  Angel 2582043403 on HDMI-A-1 rendered at full size next to the sundial,
+  then shrunk while HDMI-A-1 played a video in mpv: the card 80.3 W ->
+  74.8 W, WE's GPU share 24-34% -> 13-19%.
 - **Falls back to WE**: without mpv on PATH, with a desktop stage (mpv
   needs the stage's Wayland socket), with `video_player: "we"`, or when mpv
   cannot be started.
@@ -542,7 +591,11 @@ plus what we list in `PRESSURE_VESSEL_FILESYSTEMS_RW` / `_RO`:
 `we::cache_dir()` (`~/.cache/rustpaper`: the media DLL and its files, the
 helper .exe, the .bat files of `applyProperties`; read-write), WE's install
 (read-write: WE writes its config.json) and the wallpaper folders (Workshop
-content, the test corpus; read-only). `RUSTPAPER_SANDBOX=1` marks a WE
+content, the test corpus; read-only), plus the folders of wallpapers
+outside them that the engine plays (`rustpaper <dir>`; the engine lists
+them in `$XDG_RUNTIME_DIR/rustpaper/sandbox-share` before WE starts,
+read-only, and WE's `RUSTPAPER_SANDBOX_SHARED` names them, so a WE whose
+sandbox lacks one is restarted). `RUSTPAPER_SANDBOX=1` marks a WE
 started that way; like the audio driver, a running WE that does not match
 the setting is restarted through Steam (`sandbox_mismatch`).
 
@@ -553,12 +606,31 @@ sandbox, `/proc/<WE>/root/home/<user>` held only `.cache`, `.config`,
 integration (its DLL logged its start) worked as before, and turning the
 setting off and on restarted WE accordingly.
 
+A wallpaper outside the Workshop, verified: a copy of 2582043403 in
+`~/rp-outside-test/angel` (a home folder the sandbox hides) played with the
+sandbox on, its folder in WE's `PRESSURE_VESSEL_FILESYSTEMS_RO`.
+
+**Without network** (state.json `offline`, off by default; the selector's
+"Network" switch, only with the sandbox). `we-launch` enters a user
+namespace that maps the user to itself and a network namespace of its own
+with only loopback (brought up), then execs Steam's command;
+pressure-vessel's bwrap nests its own user namespace inside (checked
+beforehand: `unshare --user --net --map-current-user` then bwrap ran, and
+curl found no network). Everything WE needs locally goes over path
+sockets, which network namespaces do not separate: X (libX11 falls back
+from the abstract socket to `/tmp/.X11-unix`), Wayland, PipeWire,
+wineserver, Steam's IPC. `RUSTPAPER_OFFLINE` marks such a WE ("failed" when
+the namespaces could not be made: then it runs with network and is not
+restarted again for it). Verified (2026-11-29): WE in a network namespace
+of its own (`/proc/<WE>/net/dev`: `lo` only), both wallpapers at 60 fps;
+turning it off restarted WE back on the host's network. Web wallpapers
+that fetch feeds or weather show nothing new then.
+
 What it does not cover: Steam's own files stay visible (pressure-vessel
 always shares Steam's install, which holds its login data), and so do
 `/tmp`, `/mnt`, `/media`, `/srv` and `/opt` (pressure-vessel has no switch
-for them; the X sockets live in `/tmp`). Wallpapers outside the shared
-folders (`rustpaper <dir>` with a folder elsewhere) cannot load in the
-sandbox: turn it off for those.
+for them; the X sockets live in `/tmp`). The selector says so next to the
+switch.
 
 ## WE's configuration
 
@@ -630,7 +702,25 @@ by `application.process.id`, WE's host pid. A WE with another driver than
 the volume calls for (started before, or the volume went to or from 0) is
 restarted through Steam, once per engine start or volume change.
 
-## Measurements (desktop stage, 2026-11-22, RTX 4060 Ti, Hyprland 0.56.2)
+## Measurements
+
+### Both stages, 2026-11-29 (RTX 4060 Ti, Hyprland 0.56.2)
+
+Angel 2582043403 on HDMI-A-1 (3840x2160, scale 1.5) plus the sundial
+3496849678 on DP-1 (1920x1080), 20 s averages, the same session (the GPU
+figures include the desktop's own apps; the engine was a debug build):
+
+| | CPU (% of a core) | GPU util | GPU power | fps |
+|---|---|---|---|---|
+| private stage, Wine's Wayland driver | WE 6.5% + Hyprland 5.2% + engine 2.8% + Xwayland 0% | 46% | 81.3 W | 59.4 / 59.3 |
+| desktop stage (WE on the user's XWayland) | WE **85.7%** + Hyprland 5.1% + Xwayland 2.8% + engine 0.9% | 43% | 83.5 W | 39.5 / 39.1 |
+
+- The private stage plays both at 60 fps where the desktop stage reached
+  39, and WE takes a thirteenth of the CPU: the capture paces the desktop
+  stage, and WE renders through Wine's X11 driver there (offscreen child
+  window, copies; see "Wine's X11 or Wayland driver").
+
+### Desktop stage, 2026-11-22 (RTX 4060 Ti, Hyprland 0.56.2)
 
 Jinx 3078285611 on HDMI-A-1 (3840x2160, scale 1.5) plus Lonely Cat 3299228616
 on DP-1 (1920x1080), 20 s averages:
@@ -650,33 +740,25 @@ on DP-1 (1920x1080), 20 s averages:
 
 ## Known gaps
 
-- **Pointer with desktop stages**: WE's window sits in the user's
-  compositor, which never moves its pointer there, so cursor-following
-  wallpapers do not react (the private stage forwards it, see "Pointer"),
-  on the desktop and on the lock screen.
+- **Pointer with desktop stages**: synthetic X events (see "Pointer"): the
+  sundial follows the cursor; clicks on web wallpapers there were not tried
+  (they need the helper, see "Clicks on web wallpapers").
 - **No keyboard input** reaches WE's windows (WE's wallpapers rarely use
   it).
-- **Explicit sync** (`wp_linux_drm_syncobj`) is not offered to the stage's
-  XWayland; implicit sync showed no corruption on NVIDIA so far.
 - **Desktop stages never pause WE** (no SIGSTOP there, see "WE only when
-  needed"): under the Playback rules' Pause it keeps rendering, muted.
-- **Video wallpapers in mpv**: WE's window of a monitor that switched to a
-  video keeps rendering its old wallpaper while another monitor still needs
-  WE (WE pauses only when no monitor shows one of its windows). Property
-  values of video wallpapers are not mapped to mpv: none of the 30 video
-  wallpapers installed here declares anything but `schemecolor`, so
-  alignment and playback rate would have been guesses; videos cover the
-  monitor.
-- **Degraded WE** (black or pixelated windows, a few fps; seen with the
-  desktop stage after dozens of window open/close cycles) is only detected
-  when windows stop appearing.
+  needed"): a paused window's hidden output stops rendering, which saves
+  the compositor's work, but WE keeps rendering it, muted.
+- **Video wallpapers in mpv**: property values of video wallpapers are not
+  mapped to mpv: none of the 30 video wallpapers installed here declares
+  anything but `schemecolor`, so alignment and playback rate would have
+  been guesses; videos cover the monitor.
+- **Degraded WE** is found by its windows' rate (`health.rs`); a window
+  black at a normal rate is not.
 - **Leftovers of desktop stages**: their headless outputs and WE windows
   stay after the last engine exits (stopped, so they cost nothing); the
   next engine reuses them. The private stage leaves nothing behind (its
   XWayland dies with the engine, and WE with it).
-- **Measurements** above are for the desktop stage; the private stage has
-  not been measured on the same wallpaper pair yet.
 - **Untrusted code.** SceneScript and web wallpapers run inside WE as they do
-  on Windows. The sandbox (above) hides the home, but Steam's files, `/tmp`,
-  `/mnt`, `/media`, `/srv` and `/opt` stay visible, and nothing limits the
-  network.
+  on Windows. The sandbox (above) hides the home and can cut the network,
+  but Steam's files, `/tmp`, `/mnt`, `/media`, `/srv` and `/opt` stay
+  visible.

@@ -74,6 +74,34 @@ pub fn sandboxed() -> Option<bool> {
     Some(env_var(crate::launch::SANDBOX_MARK).as_deref() == Some("1"))
 }
 
+/// The running WE was started to be without network (launch.rs; even when
+/// that failed: a restart would fail the same way).
+pub fn offline() -> bool {
+    env_var(crate::launch::OFFLINE_MARK).is_some()
+}
+
+/// The folders the running WE's sandbox shares beyond the Workshop
+/// (launch::share_folders).
+pub fn sandbox_shared() -> Vec<PathBuf> {
+    env_var(crate::launch::SHARED_MARK)
+        .map(|v| {
+            v.split(':')
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The same Wine path spelled differently (`...\.\project.json`), for WE
+/// to take it as another wallpaper and load it again.
+pub fn respelled(wine_path: &str) -> String {
+    match wine_path.rsplit_once('\\') {
+        Some((dir, file)) => format!("{dir}\\.\\{file}"),
+        None => wine_path.to_string(),
+    }
+}
+
 /// Linux path -> the same file as Wine sees it (`Z:` is the host root; the
 /// Steam library drive letter is not mapped in every Proton session).
 pub fn wine_path(p: &Path) -> String {
@@ -464,6 +492,11 @@ fn batch_safe_json(props: &serde_json::Map<String, serde_json::Value>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn respelled_is_the_same_file() {
+        assert_eq!(respelled(r"Z:\w\1\project.json"), r"Z:\w\1\.\project.json");
+    }
 
     #[test]
     fn property_json_survives_a_batch_line() {

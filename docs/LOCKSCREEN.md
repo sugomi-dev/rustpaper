@@ -35,6 +35,15 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   with the user's name, status, the fingerprint's line, power buttons;
   drawn on the CPU with tiny-skia and ab_glyph into a small shm buffer,
   only when it changes).
+- **One panel**: on the monitor the keyboard focus starts on (the
+  compositor's focused monitor), then on the one the pointer last entered;
+  the others show only the wallpaper.
+- **Blur**: when the compositor offers `ext-background-effect-v1` with
+  blur (Hyprland does), the panel gets a translucent rounded card and the
+  compositor blurs the wallpaper under it (the blur region: the card as
+  rectangles, its corners as strips). The compositor's GPU does it, on
+  live frames too; without the protocol the panel stays as it was, on the
+  dim layer only.
 - **The frames** (`lock/feed.rs`): the engine sends the private stage's
   dmabufs (WE's own buffers) over a Unix seqpacket socket with
   `SCM_RIGHTS`; with a desktop stage, the mirror's capture buffers of WE's
@@ -82,7 +91,16 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   packaged `rustpaper-lock-fingerprint`, `auth required pam_fprintd.so`)
   and `fprintd-list` names an enrolled finger, a second thread runs that
   service once the session is locked, attempt after attempt, beside the
-  password; either unlocks. That conversation has no password to give: a
+  password; either unlocks. Each attempt is a process of its own
+  (`rustpaper lock --fingerprint <service>`, its messages as lines, exit 0
+  on a match; it dies with the lock, `PR_SET_PDEATHSIG`): PAM cannot cancel
+  a conversation from outside, and pam_fprintd waits on the reader up to
+  its timeout. The reader rests while the laptop's lid is closed (logind's
+  `LidClosed`: the reader is under the lid; Omarchy's stacks gate
+  pam_fprintd with `omarchy-hw-laptop-closed` for the same reason) and
+  while every display is off (`wlr-output-power-management`): the running
+  attempt is stopped, fprintd frees the reader, the line goes away, and
+  the next attempt starts once both are back. That conversation has no password to give: a
   stack that prompts for one fails, so the fingerprint never takes what the
   field is for. pam_fprintd's messages ("Place your finger...", "Failed to
   match fingerprint") show under the field. Attempts that end within 3 s
@@ -90,8 +108,12 @@ lock triggers to route) lives in a lock adapter. Code: `crates/rustpaper-engine/
   a row end the fingerprint for this lock (the line disappears).
 - **Power buttons** (`lock/power.rs`): Suspend, Restart, Shut down, those
   logind answers "yes" for (`CanSuspend`...; "challenge" would need a
-  polkit dialog, which cannot show above the lock). The first click arms a
-  button ("Shut down?", 4 s), the second calls logind.
+  polkit dialog, which cannot show above the lock), and Switch user when
+  the display manager offers it (LightDM and its forks: `SwitchToGreeter`
+  on the seat in `XDG_SEAT_PATH`, when its `CanSwitch` says so; GDM's is
+  private to GNOME Shell, and Omarchy logs in without one). The first
+  click arms a button ("Shut down?", 4 s), the second acts. Four buttons
+  narrow to fit the panel.
 - **The daemon** (`lock/daemon.rs`, the `rustpaper-lock.service` user
   unit): holds a logind *delay* inhibitor for sleep and drops it only once
   `rustpaper lock` has returned (the session is locked) or 8 s passed;
@@ -223,13 +245,30 @@ test window on the nested Sway's XWayland:
   `swaymsg seat seat0 cursor` showed "Suspend?", a second click ran it;
   `RUSTPAPER_DEBUG_POINTER=1` logs the lock's pointer too.
 
+## Verified (2026-11-29, nested Sway 1.12 and nested Hyprland 0.56.2)
+
+Debug build on a hidden output, generic adapter, stand-in PAM services; the
+fingerprint's service `pam_echo` + `pam_exec sleep 20` + `pam_deny` (an
+attempt that waits like a reader):
+
+- two nested outputs: the panel on the first, then on the second once the
+  pointer entered it; four buttons (`RUSTPAPER_LOCK_POWER=switchtogreeter,
+  ...`) fit, Switch user armed and acted on the second click (logged);
+- every display off (`swaymsg output * power off`): "fingerprint paused:
+  the displays are off", its process gone. Turning a nested output back on
+  hangs the nested Sway itself (also without the lock), so the resume was
+  checked with the lid instead: `RUSTPAPER_LOCK_LID=<file>` (debug builds:
+  the lid is closed while the file exists) stopped the attempt and hid the
+  line, removing the file started a new attempt and the line came back;
+- unlocking by password left no fingerprint process behind;
+- nested Hyprland: "the compositor blurs the wallpaper behind the panel",
+  the card drawn, the wallpaper's pixel texture smooth inside it and sharp
+  outside.
+
 ## Known gaps
 
-- The fingerprint was verified with stand-in PAM services only (no reader
-  here); Omarchy's lock also pauses the reader while the displays are off,
-  ours keeps it armed for the whole lock.
-- No blur behind the panel: a dim layer instead (blurring a live 4K
-  wallpaper every frame would cost a GPU pass the lock does not have).
-- One panel per monitor, all identical; no user switching.
-- The pointer does not reach WE's windows with a desktop stage (as on the
-  desktop).
+- The fingerprint was verified with stand-in PAM services only: this
+  machine has no reader, and neither fprintd nor pam_fprintd is installed.
+- No blur on compositors without `ext-background-effect-v1` (Sway): the
+  dim layer only.
+- Switch user only with LightDM-style display managers.

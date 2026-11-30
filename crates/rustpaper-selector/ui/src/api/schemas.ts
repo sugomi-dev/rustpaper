@@ -142,6 +142,7 @@ export const PerformanceView = z.object({
   // older backends: no stage choice, no sandbox, launch option unknown
   stage: StageChoice.catch("auto"),
   sandbox: z.boolean().catch(false),
+  offline: z.boolean().catch(false),
   launch_option: LaunchOption.catch({ set: false, current: false, engine: null }),
 });
 export type PerformanceView = z.infer<typeof PerformanceView>;
