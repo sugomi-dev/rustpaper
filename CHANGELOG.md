@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.14.0](https://github.com/sugomi-dev/rustpaper/compare/v0.13.0...v0.14.0) (2026-11-30)
+
+
+### Features
+
+* **engine:** explicit sync, offline sandbox, desktop-stage pointer, lock screen polish ([#67](https://github.com/sugomi-dev/rustpaper/issues/67)) ([e1bb61e](https://github.com/sugomi-dev/rustpaper/commit/e1bb61ee51b6c48a114dc69903e35caad517fb96))
+* **engine:** pause Wallpaper Engine on desktop stages ([#68](https://github.com/sugomi-dev/rustpaper/issues/68)) ([ec913fb](https://github.com/sugomi-dev/rustpaper/commit/ec913fb699e8fad29bd4a3589c2a122f6f5ecc0a))
+* **engine:** render a paused monitor's window small ([#69](https://github.com/sugomi-dev/rustpaper/issues/69)) ([038e8e1](https://github.com/sugomi-dev/rustpaper/commit/038e8e1b04f9abae70327f89138bdccdca767cd2))
+* **engine:** sandbox Wallpaper Engine, lock screen fingerprint and power buttons ([#65](https://github.com/sugomi-dev/rustpaper/issues/65)) ([6e76837](https://github.com/sugomi-dev/rustpaper/commit/6e768370e36554234ac871a1ce43db3ae15e52b7))
+* **selector:** sidebar layout with an inspector, Settings page, sugomi icon ([#70](https://github.com/sugomi-dev/rustpaper/issues/70)) ([af4349c](https://github.com/sugomi-dev/rustpaper/commit/af4349c6e7604e8c396cda1ca8959adf32ed72dc))
+
 ## [0.13.0](https://github.com/sugomi-dev/rustpaper/compare/v0.12.0...v0.13.0) (2026-11-27)
 
 

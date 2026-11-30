@@ -2828,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "rustpaper-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "rustpaper-engine"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ab_glyph",
  "dbus",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "rustpaper-selector"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "image",
  "libc",
@@ -2869,11 +2869,11 @@ dependencies = [
 
 [[package]]
 name = "rustpaper-we-helper"
-version = "0.13.0"
+version = "0.14.0"
 
 [[package]]
 name = "rustpaper-workshop"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
