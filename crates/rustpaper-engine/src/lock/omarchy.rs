@@ -229,6 +229,13 @@ impl LockAdapter for Omarchy {
         }
     }
 
+    /// Omarchy's own fingerprint service (`omarchy-setup-security-fingerprint`
+    /// writes it once a finger is enrolled), else the packaged one.
+    fn fingerprint_service(&self) -> Option<String> {
+        adapter::fingerprint_service_if_enrolled("omarchy-lock-fingerprint")
+            .or_else(|| adapter::fingerprint_service_if_enrolled("rustpaper-lock-fingerprint"))
+    }
+
     fn theme(&self) -> Theme {
         let mut t = Theme::default();
         if let Some(o) = rustpaper_core::omarchy::theme() {

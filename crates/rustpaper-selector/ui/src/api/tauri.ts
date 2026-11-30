@@ -9,6 +9,7 @@ import {
   PerformanceView,
   type Playback,
   type VideoPlayer,
+  type StageChoice,
   MaybeTheme,
   PropertiesView,
   Settings,
@@ -72,6 +73,10 @@ export const api = {
   setVideoPlayer: (player: VideoPlayer) => run("set_video_player", { player }),
   /// resolves to the engine's note for the user
   setWineWayland: (enabled: boolean) => call(Note, "set_wine_wayland", { enabled }),
+  /// closes and reopens Steam to write WE's launch option
+  setupSteam: () => run("setup_steam"),
+  setStage: (stage: StageChoice) => run("set_stage", { stage }),
+  setSandbox: (enabled: boolean) => run("set_sandbox", { enabled }),
   workshopQuery: (query: WorkshopQuery) => call(WorkshopPage, "workshop_query", { query }),
   workshopSubscribe: (id: string) => run("workshop_subscribe", { id }),
   workshopUnsubscribe: (id: string) => run("workshop_unsubscribe", { id }),

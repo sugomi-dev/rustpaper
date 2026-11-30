@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use rustpaper_core::performance;
 use rustpaper_core::project::{Project, WallpaperKind};
-use rustpaper_core::state::{self, Playback, Role, VideoPlayer};
+use rustpaper_core::state::{self, Playback, Role, StageChoice, VideoPlayer};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tauri::{Emitter, Manager};
@@ -589,6 +589,38 @@ struct PerformanceView {
     mpv_installed: bool,
     /// WE runs on Wine's Wayland driver (GE-Proton, `rustpaper we-proton`).
     wine_wayland: bool,
+    /// Where WE's windows live (the engine's `--stage`).
+    stage: StageChoice,
+    /// WE runs with a private home (launch.rs in the engine).
+    sandbox: bool,
+    launch_option: LaunchOptionView,
+}
+
+/// WE's Steam launch option (`rustpaper setup-steam`), which the private
+/// stage and the sandbox need.
+#[derive(Serialize)]
+struct LaunchOptionView {
+    /// Set in some Steam account.
+    set: bool,
+    /// It runs this selector's engine (else it was written by another
+    /// build: setting it up again points it here).
+    current: bool,
+    /// The engine it runs, when set.
+    engine: Option<String>,
+}
+
+fn launch_option_view() -> LaunchOptionView {
+    let engines = rustpaper_core::steam::launch_option_engines();
+    let ours = std::fs::canonicalize(engine_path()).unwrap_or_else(|_| engine_path());
+    let current = !engines.is_empty()
+        && engines
+            .iter()
+            .all(|e| std::fs::canonicalize(e).unwrap_or_else(|_| e.clone()) == ours);
+    LaunchOptionView {
+        set: !engines.is_empty(),
+        current,
+        engine: engines.first().map(|e| e.display().to_string()),
+    }
 }
 
 #[derive(Serialize)]
@@ -614,7 +646,48 @@ fn get_performance() -> PerformanceView {
         video_player: st.video_player,
         mpv_installed: rustpaper_core::paths::program("mpv").is_some(),
         wine_wayland: st.wine_wayland,
+        stage: st.stage,
+        sandbox: st.sandbox,
+        launch_option: launch_option_view(),
     }
+}
+
+/// "Set up Steam" in the Performance tab: `rustpaper setup-steam` (closes
+/// and reopens Steam to write WE's launch option); the engine then reloads
+/// and, on the Auto stage, moves to the private stage.
+#[tauri::command]
+async fn setup_steam(state: tauri::State<'_, EngineState>) -> Result<(), String> {
+    let out = tauri::async_runtime::spawn_blocking(|| {
+        std::process::Command::new(engine_path())
+            .arg("setup-steam")
+            .output()
+            .map_err(|e| format!("rustpaper setup-steam: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    // an engine on Auto moves to the private stage when it reloads
+    refresh_if_running(&state)
+}
+
+/// Where WE's windows live. The engine starts again on its own to switch.
+#[tauri::command]
+fn set_stage(stage: StageChoice, state: tauri::State<EngineState>) -> Result<(), String> {
+    let mut st = state::load();
+    st.stage = stage;
+    state::save(&st).map_err(|e| e.to_string())?;
+    refresh_if_running(&state)
+}
+
+/// WE's sandbox (private home). The engine restarts WE to apply it.
+#[tauri::command]
+fn set_sandbox(enabled: bool, state: tauri::State<EngineState>) -> Result<(), String> {
+    let mut st = state::load();
+    st.sandbox = enabled;
+    state::save(&st).map_err(|e| e.to_string())?;
+    refresh_if_running(&state)
 }
 
 /// "Wine's Wayland driver" in the Performance tab: `rustpaper we-proton
@@ -772,6 +845,9 @@ fn main() {
             set_performance,
             set_playback,
             set_video_player,
+            setup_steam,
+            set_stage,
+            set_sandbox,
             set_wine_wayland,
             workshop_query,
             workshop_subscribe,

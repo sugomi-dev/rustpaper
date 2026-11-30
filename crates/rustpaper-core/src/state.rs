@@ -152,6 +152,11 @@ pub struct State {
     /// WE runs on Wine's Wayland driver (GE-Proton, `rustpaper we-proton`):
     /// no XWayland in between. Off by default.
     pub wine_wayland: bool,
+    /// WE runs with a private home (the Steam Runtime's
+    /// `PRESSURE_VESSEL_SHARE_HOME=0`): Workshop code (SceneScript, web
+    /// wallpapers) then sees the Steam library and Rustpaper's cache, not
+    /// the user's files. On by default.
+    pub sandbox: bool,
 }
 
 impl Default for State {
@@ -168,6 +173,7 @@ impl Default for State {
             stage: StageChoice::Auto,
             video_player: VideoPlayer::Mpv,
             wine_wayland: false,
+            sandbox: true,
         }
     }
 }
@@ -320,6 +326,7 @@ mod tests {
             serde_json::from_str(r#"{"last_id":"1","autostart":true,"no_scripts":true}"#).unwrap();
         assert_eq!(s.last_id.as_deref(), Some("1"));
         assert_eq!(s.volume, 100);
+        assert!(s.sandbox, "the sandbox is on unless turned off");
         assert_eq!(s.playback, Playback::default());
         assert!(s.performance.is_empty());
         assert_eq!(

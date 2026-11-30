@@ -271,10 +271,9 @@ fn run() {
     };
     assign(&cfg, Mode::Desktop, &mut targets, &ctx(&cfg, we_on), true);
 
-    // the lock screen shows the private stage's frames too (lock/feed.rs)
-    let mut feed = private_stage
-        .as_ref()
-        .and_then(|_| lock::feed::FeedServer::bind());
+    // the lock screen shows the wallpaper's frames too (lock/feed.rs): the
+    // private stage's (WE's own buffers), or a desktop stage's captures
+    let mut feed = lock::feed::FeedServer::bind();
     // who still uses each of WE's buffers (lock::feed::holders); a buffer
     // goes back to WE when neither the mirror nor the lock does
     let mut holders: HashMap<u64, u64> = HashMap::new();
@@ -398,11 +397,48 @@ fn run() {
                     None => p.release(key),
                 }
             }
+        } else if let Some(f) = &mut feed {
+            // a desktop stage: the mirror's captures to the lock, which
+            // holds each until its compositor releases it
+            let (keys, changed) = f.poll();
+            for (out, key) in keys {
+                mirrors.lock_holds(&out, key, false);
+            }
+            if changed {
+                mirrors.feed_captures(f.active());
+            }
+            for frame in mirrors.take_captures() {
+                if f.send(&frame) {
+                    mirrors.lock_holds(&frame.output, frame.key, true);
+                }
+            }
+            for key in mirrors.take_captures_gone() {
+                f.gone(key);
+            }
+            // WE's windows sit in the user's compositor here: the pointer
+            // does not reach them (docs/ENGINE.md, known gaps)
+            let _ = f.take_pointer();
         }
         mirrors.pump(&qh);
         if RELOAD.swap(false, Ordering::SeqCst) && service {
             match config::service_config() {
-                Ok(new) => {
+                Ok(mut new) => {
+                    if let Source::Service(Some(s)) = &source {
+                        new.stage = *s;
+                    }
+                    // Auto picks the private stage once WE's launch option
+                    // exists (`setup-steam` ran meanwhile)
+                    let now_private = new.stage == StageChoice::Auto
+                        && private_stage.is_none()
+                        && launch::configured();
+                    if new.stage != cfg.stage || now_private {
+                        // the stage is set up once, at startup: run again
+                        // (same PID; WE moves over as on any start)
+                        eprintln!("reload: new stage {:?}, starting again", new.stage);
+                        upgrade::request_rerun();
+                        QUIT.store(true, Ordering::SeqCst);
+                        continue;
+                    }
                     if new.screensaver.enabled != cfg.screensaver.enabled {
                         lock::adapter::detect().hand_over_screensaver(new.screensaver.enabled);
                     }
@@ -530,9 +566,12 @@ fn reload(
     // the volume going to or from 0 turns WE's audio device off or on
     // (launch.rs), which also only applies to a WE started again
     let new_audio = new.mute != old.mute && audio_mismatch();
+    // so does the sandbox (launch.rs)
+    let new_sandbox = new.sandbox != old.sandbox && sandbox_mismatch(new.sandbox);
     if ctx.we_on
         && (new_driver
             || new_audio
+            || new_sandbox
             || (!new.performance.is_empty() && we::needs_restart(&new.performance)))
     {
         // a new Wine driver only applies to a WE started again (through
@@ -543,6 +582,8 @@ fn reload(
                 "new Wine driver"
             } else if new_audio {
                 "audio turned on or off"
+            } else if new_sandbox {
+                "sandbox turned on or off"
             } else {
                 "new quality settings"
             }
@@ -602,9 +643,25 @@ fn start_we(cfg: &Config, private: Option<&PrivateStage>, stage: &dyn Stage) -> 
             launch::WeAudio::wanted()
         );
         we::restart(&cfg.performance);
+    } else if sandbox_mismatch(cfg.sandbox) {
+        eprintln!(
+            "sandbox: Wallpaper Engine runs {}: restarting it",
+            if cfg.sandbox {
+                "outside its sandbox"
+            } else {
+                "in its sandbox, which is off"
+            }
+        );
+        we::restart(&cfg.performance);
     }
     stage.hide_we_ui();
     true
+}
+
+/// The running WE is (not) sandboxed while `wanted` says otherwise, and
+/// the launch option runs us: a restart through Steam then fixes it.
+fn sandbox_mismatch(wanted: bool) -> bool {
+    we::sandboxed().is_some_and(|s| s != wanted) && launch::configured()
 }
 
 /// The running WE has another audio driver than the launch option would
@@ -1059,6 +1116,7 @@ mod tests {
             stage: StageChoice::Private,
             video_player: VideoPlayer::Mpv,
             wine_wayland: false,
+            sandbox: true,
         };
         let is_video = |c: &Choice| c.project.starts_with("video");
         let outs = ["DP-1".to_string(), "HDMI-A-1".to_string()];

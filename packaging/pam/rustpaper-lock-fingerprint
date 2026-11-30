@@ -1,0 +1,6 @@
+#%PAM-1.0
+# Rustpaper's lock screen, fingerprint (`rustpaper lock`): tried alongside
+# the password, only when fprintd has a finger enrolled for the user
+# (`fprintd-list`). Installed as /etc/pam.d/rustpaper-lock-fingerprint.
+auth    required  pam_fprintd.so
+account include   login

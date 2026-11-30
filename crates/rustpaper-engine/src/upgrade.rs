@@ -61,15 +61,39 @@ impl Watch {
     }
 }
 
+/// Set once the process should run itself again when it exits its loop
+/// (a setting it only reads at startup changed, e.g. the stage).
+static RERUN: AtomicBool = AtomicBool::new(false);
+
+/// Asks [`exec_if_replaced`] to run this binary again (same arguments,
+/// same PID: systemd sees no restart).
+pub fn request_rerun() {
+    RERUN.store(true, Ordering::SeqCst);
+}
+
 /// After the process's loop ended: when [`Watch::replaced`] said so, runs the
-/// new binary with the same arguments in this process (never returns then).
+/// new binary with the same arguments in this process (never returns then);
+/// after [`request_rerun`], this binary again.
 pub fn exec_if_replaced() {
-    if !REQUESTED.load(Ordering::SeqCst) {
+    let path = if REQUESTED.load(Ordering::SeqCst) {
+        let Some(path) = replacement() else {
+            eprintln!("the new binary is gone; exiting");
+            std::process::exit(1);
+        };
+        path
+    } else if RERUN.load(Ordering::SeqCst) {
+        match replacement() {
+            Some(path) => path,
+            None => match std::fs::read_link("/proc/self/exe") {
+                Ok(path) => path,
+                Err(e) => {
+                    eprintln!("cannot run myself again: {e}");
+                    std::process::exit(1);
+                }
+            },
+        }
+    } else {
         return;
-    }
-    let Some(path) = replacement() else {
-        eprintln!("the new binary is gone; exiting");
-        std::process::exit(1);
     };
     let err = std::process::Command::new(&path)
         .args(std::env::args_os().skip(1))

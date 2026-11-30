@@ -10,6 +10,7 @@ import type {
   PlaybackAction,
   QualitySetting,
   SettingValue,
+  StageChoice,
   VideoPlayer,
 } from "../api/schemas";
 import { api } from "../api/tauri";
@@ -128,6 +129,109 @@ function ScreensaverSection() {
           />
           <span className="text-sm text-sub">minutes</span>
         </div>
+      </SettingRow>
+    </Section>
+  );
+}
+
+const STAGE_LABEL: Record<StageChoice, string> = {
+  auto: "Automatic",
+  private: "Private stage",
+  desktop: "Desktop stage",
+};
+
+/// How Rustpaper runs Wallpaper Engine: its Steam launch option (what the
+/// private stage and the sandbox need), where its windows live, and its
+/// sandbox.
+function WallpaperEngineSection({ view }: { view: View }) {
+  const [launch, setLaunch] = useState(view.launch_option);
+  const [stage, setStageState] = useState<StageChoice>(view.stage);
+  const [sandbox, setSandboxState] = useState(view.sandbox);
+  const [busy, setBusy] = useState(false);
+
+  const setupSteam = async () => {
+    setBusy(true);
+    toast("Setting Wallpaper Engine's launch option (Steam closes and reopens)…");
+    try {
+      await api.setupSteam();
+      setLaunch((await api.getPerformance()).launch_option);
+      toast("Launch option set: Wallpaper Engine moves to the private stage");
+    } catch (e) {
+      toast(`Error: ${errorText(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const changeStage = (next: StageChoice) => {
+    setStageState(next);
+    api.setStage(next).then(
+      () => toast(`Stage: ${STAGE_LABEL[next]} (the wallpaper restarts)`),
+      (e) => toast(`Error: ${errorText(e)}`),
+    );
+  };
+  const changeSandbox = (next: boolean) => {
+    setSandboxState(next);
+    api.setSandbox(next).then(
+      () => toast(next ? "Sandbox on: Wallpaper Engine restarts in it" : "Sandbox off: Wallpaper Engine restarts"),
+      (e) => toast(`Error: ${errorText(e)}`),
+    );
+  };
+
+  const launchHint = !launch.set
+    ? "Not set: Wallpaper Engine runs on the desktop stage, without the sandbox. Setting it closes and reopens Steam."
+    : launch.current
+      ? `Set (${launch.engine}).`
+      : `Set for another Rustpaper (${launch.engine}): set it up again to use this one.`;
+  return (
+    <Section
+      title="Wallpaper Engine"
+      note="How Rustpaper runs Wallpaper Engine. Its Steam launch option lets Rustpaper start it on the private stage (its own compositor, nothing on your desktop) and in its sandbox."
+    >
+      <SettingRow label="Steam launch option" hint={launchHint}>
+        <div className="flex items-center gap-3">
+          <span className={`text-sm ${launch.set && launch.current ? "text-green" : "text-yellow"}`}>
+            {launch.set ? (launch.current ? "Set" : "Outdated") : "Not set"}
+          </span>
+          {!(launch.set && launch.current) && (
+            <Button disabled={busy} onClick={() => void setupSteam()}>
+              {busy ? "Setting up…" : "Set up Steam"}
+            </Button>
+          )}
+        </div>
+      </SettingRow>
+      <SettingRow
+        label="Stage"
+        hint="Where Wallpaper Engine's windows live. Automatic picks the private stage once the launch option is set; the desktop stage puts them on hidden outputs of your compositor (Hyprland, Sway). Changing it restarts the wallpaper."
+      >
+        <select
+          className={`${field} min-w-44`}
+          value={stage}
+          onChange={(e) => changeStage(e.currentTarget.value as StageChoice)}
+        >
+          {(Object.keys(STAGE_LABEL) as StageChoice[]).map((s) => (
+            <option key={s} value={s} disabled={s === "private" && !launch.set}>
+              {STAGE_LABEL[s]}
+            </option>
+          ))}
+        </select>
+      </SettingRow>
+      <SettingRow
+        label="Sandbox"
+        hint={
+          launch.set
+            ? "Workshop wallpapers run code (scripts, web pages). In the sandbox Wallpaper Engine gets its own home folder: it sees the Steam library, not your files. Changing it restarts Wallpaper Engine."
+            : "Needs the Steam launch option."
+        }
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={sandbox}
+            disabled={!launch.set}
+            onChange={(e) => changeSandbox(e.currentTarget.checked)}
+          />
+          {sandbox ? "On" : "Off"}
+        </label>
       </SettingRow>
     </Section>
   );
@@ -271,6 +375,7 @@ export function PerformanceView() {
             </select>
           </SettingRow>
         </Section>
+        <WallpaperEngineSection view={view} />
         <WineWaylandSection initial={view.wine_wayland} />
         <ScreensaverSection />
         <Section

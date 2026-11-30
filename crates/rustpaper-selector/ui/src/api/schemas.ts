@@ -115,6 +115,18 @@ export type Playback = z.infer<typeof Playback>;
 export const VideoPlayer = z.enum(["mpv", "we"]);
 export type VideoPlayer = z.infer<typeof VideoPlayer>;
 
+export const StageChoice = z.enum(["auto", "desktop", "private"]);
+export type StageChoice = z.infer<typeof StageChoice>;
+
+/// WE's Steam launch option (`rustpaper setup-steam`).
+export const LaunchOption = z.object({
+  set: z.boolean(),
+  /// it runs this selector's engine
+  current: z.boolean(),
+  engine: z.string().nullable(),
+});
+export type LaunchOption = z.infer<typeof LaunchOption>;
+
 export const PerformanceView = z.object({
   settings: z.array(QualitySetting),
   values: z.record(SettingValue),
@@ -127,6 +139,10 @@ export const PerformanceView = z.object({
   mpv_installed: z.boolean().catch(false),
   // older backends: Wine's X11 driver
   wine_wayland: z.boolean().catch(false),
+  // older backends: no stage choice, no sandbox, launch option unknown
+  stage: StageChoice.catch("auto"),
+  sandbox: z.boolean().catch(false),
+  launch_option: LaunchOption.catch({ set: false, current: false, engine: null }),
 });
 export type PerformanceView = z.infer<typeof PerformanceView>;
 

@@ -109,9 +109,13 @@ and constant repairs. The private stage is Rustpaper's own instead:
   forwarded. mpv plays video wallpapers through it (below); Wine's Wayland
   driver can too (not wired to WE's launch).
 
-Choosing it: `state.json` `stage` (`auto`, `desktop` or `private`), or
-`--stage`. `auto` picks the private stage once WE's launch option is set
-up, or when the desktop adapter has no stage of its own.
+Choosing it: `state.json` `stage` (`auto`, `desktop` or `private`; the
+selector's Performance tab), or `--stage`. `auto` picks the private stage
+once WE's launch option is set up, or when the desktop adapter has no stage
+of its own. The stage is set up at startup, so a reload that changes it
+(or an `auto` engine on a desktop stage seeing the launch option appear,
+after the selector's "Set up Steam") runs the engine again in the same
+process, like an update (below).
 
 **Pointing WE at our display.** WE inherits Steam's environment. Its Steam
 launch option `"<rustpaper>" we-launch %command%` (`launch.rs`) runs us
@@ -521,6 +525,41 @@ adapter listens on Hyprland's event socket (`.socket2.sock`,
   keep them, through a file that `hyprland.lua` would `require`. That means
   editing the user's config, so it is not done automatically.
 
+## The sandbox (`launch.rs`)
+
+Workshop wallpapers run code inside WE (SceneScript, `web` wallpapers'
+Chromium), as on Windows. Under Proton, `Z:` is the container's root, and
+Steam's runtime container (pressure-vessel) shares the whole home by
+default: in WE's mount namespace `/home` was mounted as is, so a wallpaper
+could read `~/.ssh` or a browser profile through `Z:\home\...`.
+
+The launch option therefore starts WE with `PRESSURE_VESSEL_SHARE_HOME=0`
+(state.json `sandbox`, on by default; the selector's Performance tab).
+pressure-vessel then mounts a private home
+(`~/.var/app/com.steampowered.App431960`) over `/home/<user>` and shares
+only what Steam needs (its install, WE's install, prefix and shader cache)
+plus what we list in `PRESSURE_VESSEL_FILESYSTEMS_RW` / `_RO`:
+`we::cache_dir()` (`~/.cache/rustpaper`: the media DLL and its files, the
+helper .exe, the .bat files of `applyProperties`; read-write), WE's install
+(read-write: WE writes its config.json) and the wallpaper folders (Workshop
+content, the test corpus; read-only). `RUSTPAPER_SANDBOX=1` marks a WE
+started that way; like the audio driver, a running WE that does not match
+the setting is restarted through Steam (`sandbox_mismatch`).
+
+Measured (2026-11-29, GE-Proton 11-13, SteamLinuxRuntime_4): with the
+sandbox, `/proc/<WE>/root/home/<user>` held only `.cache`, `.config`,
+`.local` and `.var` (the private home and the shared Steam paths), and
+`~/.ssh` was gone; the wallpaper, web clicks (the helper) and the media
+integration (its DLL logged its start) worked as before, and turning the
+setting off and on restarted WE accordingly.
+
+What it does not cover: Steam's own files stay visible (pressure-vessel
+always shares Steam's install, which holds its login data), and so do
+`/tmp`, `/mnt`, `/media`, `/srv` and `/opt` (pressure-vessel has no switch
+for them; the X sockets live in `/tmp`). Wallpapers outside the shared
+folders (`rustpaper <dir>` with a folder elsewhere) cannot load in the
+sandbox: turn it off for those.
+
 ## WE's configuration
 
 `we::prepare_config` edits WE's `config.json` (one-time backup:
@@ -613,7 +652,8 @@ on DP-1 (1920x1080), 20 s averages:
 
 - **Pointer with desktop stages**: WE's window sits in the user's
   compositor, which never moves its pointer there, so cursor-following
-  wallpapers do not react (the private stage forwards it, see "Pointer").
+  wallpapers do not react (the private stage forwards it, see "Pointer"),
+  on the desktop and on the lock screen.
 - **No keyboard input** reaches WE's windows (WE's wallpapers rarely use
   it).
 - **Explicit sync** (`wp_linux_drm_syncobj`) is not offered to the stage's
@@ -634,9 +674,9 @@ on DP-1 (1920x1080), 20 s averages:
   stay after the last engine exits (stopped, so they cost nothing); the
   next engine reuses them. The private stage leaves nothing behind (its
   XWayland dies with the engine, and WE with it).
-- **Selector**: no stage choice and no `setup-steam` button yet (the engine
-  picks the private stage once the launch option exists).
 - **Measurements** above are for the desktop stage; the private stage has
   not been measured on the same wallpaper pair yet.
 - **Untrusted code.** SceneScript and web wallpapers run inside WE as they do
-  on Windows, with no sandbox, and Proton maps the host root as `Z:`.
+  on Windows. The sandbox (above) hides the home, but Steam's files, `/tmp`,
+  `/mnt`, `/media`, `/srv` and `/opt` stay visible, and nothing limits the
+  network.

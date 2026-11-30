@@ -93,9 +93,24 @@ struct Buf {
     on_screen: bool,
     /// Handed to a capture frame that has not finished.
     capturing: bool,
+    /// Shown by the lock screen too (desktop stages feed it the captures,
+    /// lock/feed.rs): not captured into again until the lock releases it.
+    lock_held: bool,
+    /// Its DRM format (dmabufs; 0 for shm).
+    fourcc: u32,
     /// The GPU memory behind a dmabuf wl_buffer (None for shm).
-    _bo: Option<gbm::Bo>,
+    bo: Option<gbm::Bo>,
 }
+
+impl Buf {
+    fn idle(&self) -> bool {
+        !self.on_screen && !self.capturing && !self.lock_held
+    }
+}
+
+/// Keys of capture buffers on the lock's feed: the mirror's buffer ids with
+/// the top bit set, apart from the private stage's keys (protocol ids).
+pub const CAPTURE_KEY: u64 = 1 << 63;
 
 struct Toplevel {
     handle: Option<ExtForeignToplevelHandleV1>,
@@ -174,6 +189,12 @@ pub struct Mirrors {
     /// last call to `take_released`. Per mirror: one WE buffer can be on
     /// several monitors (shared rendering, main.rs).
     released: Vec<(usize, u64)>,
+    /// Desktop stages: the lock screen wants the captures (lock/feed.rs).
+    feed_captures: bool,
+    /// Captures for the lock, taken by [`Mirrors::take_captures`].
+    captured: Vec<crate::stage::Frame>,
+    /// Capture buffers the lock knew that are gone (feed keys).
+    captures_gone: Vec<u64>,
     gbm: Option<gbm::Device>,
     gbm_broken: bool,
     /// The compositor's outputs: object, name, current mode in pixels.
@@ -228,6 +249,9 @@ impl Mirrors {
             host_dmabuf: HostDmabuf::default(),
             feedback_table: Vec::new(),
             released: Vec::new(),
+            feed_captures: false,
+            captured: Vec::new(),
+            captures_gone: Vec::new(),
             gbm: None,
             gbm_broken: false,
             outputs: Vec::new(),
@@ -605,6 +629,69 @@ impl Mirrors {
     }
 
     /// (mirror index, stage buffer key) the compositor released.
+    /// Desktop stages: hand the captured frames to the lock screen too
+    /// (while it is connected), or stop.
+    pub fn feed_captures(&mut self, on: bool) {
+        self.feed_captures = on;
+        if !on {
+            self.captured.clear();
+        }
+    }
+
+    /// The captures since the last call, for the lock (dmabufs only; see
+    /// [`Mirrors::feed_captures`]). Each is the mirror's buffer: report back
+    /// with [`Mirrors::lock_holds`] whether the lock took it.
+    pub fn take_captures(&mut self) -> Vec<crate::stage::Frame> {
+        std::mem::take(&mut self.captured)
+    }
+
+    /// The lock took (`held`) or gave back capture buffer `key` of `output`.
+    pub fn lock_holds(&mut self, output: &str, key: u64, held: bool) {
+        let Some(i) = self.index_of(output) else {
+            return;
+        };
+        let id = key & !CAPTURE_KEY;
+        if let Some(b) = self.list[i].buffers.iter_mut().find(|b| b.id == id) {
+            b.lock_held = held;
+            if !held {
+                self.reap(i, id);
+            }
+        }
+    }
+
+    /// Feed keys of capture buffers destroyed since the last call.
+    pub fn take_captures_gone(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.captures_gone)
+    }
+
+    /// A capture for the lock: the buffer's planes (fds duplicated).
+    fn capture_frame(&self, i: usize, id: u64) -> Option<crate::stage::Frame> {
+        let m = &self.list[i];
+        let b = m.buffers.iter().find(|b| b.id == id)?;
+        let bo = b.bo.as_ref()?;
+        let planes = bo
+            .planes
+            .iter()
+            .map(|p| {
+                Some(crate::stage::Plane {
+                    fd: p.fd.try_clone().ok()?,
+                    offset: p.offset,
+                    stride: p.stride,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(crate::stage::Frame {
+            output: m.output.clone(),
+            key: CAPTURE_KEY | id,
+            size: b.size,
+            pixels: crate::stage::FramePixels::Dmabuf {
+                fourcc: b.fourcc,
+                modifier: bo.modifier,
+                planes,
+            },
+        })
+    }
+
     pub fn take_released(&mut self) -> Vec<(usize, u64)> {
         std::mem::take(&mut self.released)
     }
@@ -658,11 +745,7 @@ impl Mirrors {
             if m.paused || m.frame.is_some() || !m.configured || m.size == (0, 0) {
                 continue;
             }
-            let Some(b) = m
-                .buffers
-                .iter_mut()
-                .find(|b| !b.on_screen && !b.capturing && b.size == m.size)
-            else {
+            let Some(b) = m.buffers.iter_mut().find(|b| b.idle() && b.size == m.size) else {
                 continue;
             };
             let frame = session.create_frame(qh, i);
@@ -770,7 +853,9 @@ impl Mirrors {
                 size: (w, h),
                 on_screen: false,
                 capturing: false,
-                _bo: Some(bo),
+                lock_held: false,
+                fourcc,
+                bo: Some(bo),
             });
         }
         true
@@ -799,7 +884,9 @@ impl Mirrors {
                 size: (w, h),
                 on_screen: false,
                 capturing: false,
-                _bo: None,
+                lock_held: false,
+                fourcc: 0,
+                bo: None,
             });
         }
         true
@@ -827,8 +914,11 @@ impl Mirrors {
         let m = &mut self.list[i];
         if let Some(pos) = m.buffers.iter().position(|b| b.id == id) {
             let b = &m.buffers[pos];
-            if !b.on_screen && !b.capturing && b.size != m.size {
+            if b.idle() && b.size != m.size {
                 b.buffer.destroy();
+                if b.bo.is_some() {
+                    self.captures_gone.push(CAPTURE_KEY | id);
+                }
                 m.buffers.remove(pos);
             }
         }
@@ -1252,6 +1342,11 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, usize> for Mirrors {
         match e {
             Event::Ready => {
                 if let Some(id) = s.end_frame(i) {
+                    if s.feed_captures
+                        && let Some(f) = s.capture_frame(i, id)
+                    {
+                        s.captured.push(f);
+                    }
                     s.present(i, id);
                     s.reap(i, id);
                 }

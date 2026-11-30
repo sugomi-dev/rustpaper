@@ -266,6 +266,19 @@ UI code.
   PATH); without it, or without the private stage, WE plays them anyway.
   Applied with a reload, in place.
 
+- **Wallpaper Engine.** How the engine runs WE:
+  - *Steam launch option*: set, set for another Rustpaper binary
+    ("Outdated", e.g. a dev build's), or not set
+    (`rustpaper_core::steam::launch_option_engines`). "Set up Steam" runs
+    `rustpaper setup-steam` (Steam closes and reopens) and reloads the
+    engine, which moves to the private stage on `auto`.
+  - *Stage*: Automatic, Private stage (needs the launch option) or Desktop
+    stage (`state.json` `stage`, `set_stage`). The engine runs itself again
+    to switch.
+  - *Sandbox*: WE with a private home (`state.json` `sandbox`,
+    `set_sandbox`; docs/ENGINE.md, "The sandbox"). Needs the launch option;
+    the engine restarts WE to apply it.
+
 `RUSTPAPER_SELECTOR_TAB=library|store|performance` opens the selector on a
 tab (screenshots, launcher shortcuts).
 
@@ -325,7 +338,8 @@ values), `save_properties(id, values)`, `wallpaper_colors(id)`,
 `get_settings`, `set_autostart(enabled)`, `set_volume(volume)`,
 `set_animated_lock(enabled)`,
 `get_performance`, `set_performance(values)`, `set_playback(playback)`,
-`set_video_player(player)`,
+`set_video_player(player)`, `setup_steam`, `set_stage(stage)`,
+`set_sandbox(enabled)`,
 `workshop_query(query)`, `workshop_subscribe(id)`, `workshop_unsubscribe(id)`,
 `workshop_status(ids)`, `workshop_subscriptions()`, `get_theme`,
 `theme_from_wallpaper(id)`, `set_wallpaper_theme(enabled)`, `desktop_info`.
