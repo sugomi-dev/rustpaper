@@ -138,6 +138,7 @@ export const PerformanceView = z.object({
   video_player: VideoPlayer.catch("we"),
   mpv_installed: z.boolean().catch(false),
   // older backends: Wine's X11 driver
+  audio_reactive: z.boolean().catch(false),
   wine_wayland: z.boolean().catch(false),
   // older backends: no stage choice, no sandbox, launch option unknown
   stage: StageChoice.catch("auto"),

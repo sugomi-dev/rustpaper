@@ -315,6 +315,16 @@ fn renderers() -> Vec<u32> {
         .collect()
 }
 
+/// Check the actual driver before SIGSTOP too: a manually launched WE
+/// may still have winepulse even with loopback disabled (launch.rs).
+pub fn can_stop_renderers() -> bool {
+    PAUSED.load(Ordering::SeqCst)
+        || matches!(
+            audio(),
+            Some(crate::launch::WeAudio::Alsa | crate::launch::WeAudio::Off)
+        )
+}
+
 /// Pauses WE (SIGSTOP on its renderers) or resumes it. WE's own
 /// `-control pause` does nothing to the windows we open with
 /// `-playInWindow` (audio.rs has the measurement), so a WE window no monitor

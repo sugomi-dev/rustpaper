@@ -595,6 +595,7 @@ struct PerformanceView {
     mpv_installed: bool,
     /// WE runs on Wine's Wayland driver (GE-Proton, `rustpaper we-proton`).
     wine_wayland: bool,
+    audio_reactive: bool,
     /// Where WE's windows live (the engine's `--stage`).
     stage: StageChoice,
     /// WE runs with a private home (launch.rs in the engine).
@@ -654,6 +655,7 @@ fn get_performance() -> PerformanceView {
         video_player: st.video_player,
         mpv_installed: rustpaper_core::paths::program("mpv").is_some(),
         wine_wayland: st.wine_wayland,
+        audio_reactive: st.audio_reactive,
         stage: st.stage,
         sandbox: st.sandbox,
         offline: st.offline,
@@ -686,6 +688,15 @@ async fn setup_steam(state: tauri::State<'_, EngineState>) -> Result<(), String>
 fn set_stage(stage: StageChoice, state: tauri::State<EngineState>) -> Result<(), String> {
     let mut st = state::load();
     st.stage = stage;
+    state::save(&st).map_err(|e| e.to_string())?;
+    refresh_if_running(&state)
+}
+
+/// Output loopback for audio-reactive wallpapers.
+#[tauri::command]
+fn set_audio_reactive(enabled: bool, state: tauri::State<EngineState>) -> Result<(), String> {
+    let mut st = state::load();
+    st.audio_reactive = enabled;
     state::save(&st).map_err(|e| e.to_string())?;
     refresh_if_running(&state)
 }
@@ -865,6 +876,7 @@ fn main() {
             set_video_player,
             setup_steam,
             set_stage,
+            set_audio_reactive,
             set_sandbox,
             set_offline,
             set_wine_wayland,

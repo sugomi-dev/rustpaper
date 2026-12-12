@@ -97,6 +97,7 @@ export const SANDBOX_LIMITS =
 export function WallpaperEngineSection({ view }: { view: View }) {
   const [launch, setLaunch] = useState(view.launch_option);
   const [stage, setStageState] = useState<StageChoice>(view.stage);
+  const [reactive, setReactive] = useState(view.audio_reactive);
   const [sandbox, setSandboxState] = useState(view.sandbox);
   const [offline, setOfflineState] = useState(view.offline);
   const [busy, setBusy] = useState(false);
@@ -119,6 +120,16 @@ export function WallpaperEngineSection({ view }: { view: View }) {
     api.setStage(next).then(
       () => toast(`Stage: ${STAGE_LABEL[next]} (the wallpaper restarts)`),
       (e) => toast(`Error: ${errorText(e)}`),
+    );
+  };
+  const changeReactive = (next: boolean) => {
+    setReactive(next);
+    api.setAudioReactive(next).then(
+      () => toast("Wallpaper Engine restarts to change audio capture"),
+      (e) => {
+        setReactive(!next);
+        toast(`Error: ${errorText(e)}`);
+      },
     );
   };
   const changeSandbox = (next: boolean) => {
@@ -175,6 +186,16 @@ export function WallpaperEngineSection({ view }: { view: View }) {
             </option>
           ))}
         </select>
+      </SettingRow>
+      <SettingRow
+        label="Audio-reactive wallpapers"
+        hint={
+          launch.current
+            ? "Let Wallpaper Engine analyze everything playing on your default output, even when wallpaper volume is zero. Switching outputs restarts Wallpaper Engine. Paused wallpapers may use more power."
+            : "Set up the Steam launch option for this version of Rustpaper first."
+        }
+      >
+        <Switch label="Audio-reactive wallpapers" checked={reactive} disabled={!launch.current} onChange={changeReactive} />
       </SettingRow>
       <SettingRow
         label="Sandbox"

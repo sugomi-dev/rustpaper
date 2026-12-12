@@ -364,8 +364,7 @@ says (`rustpaper_core::state`). It re-reads it on SIGHUP
   (only the windows whose wallpaper changed);
 - new quality settings restart WE (see below);
 - a volume or mute change reaches WE's audio streams on the next tick;
-  the volume going to or from 0 restarts WE (no audio driver at 0, see
-  "Never winepulse").
+  crossing volume 0 restarts WE only when output capture is off.
 
 The process never restarts, so the desktop never shows the plain
 background. With nothing chosen yet it exits 0, so the service does not
@@ -701,7 +700,7 @@ watches the sink inputs and the streams are listed again after a new or
 changed one, or a new volume. Listing them every tick (2 s) had made ~187k
 pactl connections in 4.6 days.
 
-**Never winepulse.** The launch option (`launch.rs`) gives WE Wine's ALSA
+**Default audio drivers.** The launch option (`launch.rs`) gives WE Wine's ALSA
 driver (`WINEDLLOVERRIDES=winepulse.drv=d`), or no audio driver at all at
 volume 0 (`winepulse.drv=d;winealsa.drv=d`: no stream). Through winepulse,
 a WE the watchdog paused (SIGSTOP, `we::set_paused`; e.g. the whole time a
@@ -715,6 +714,24 @@ plug-in [wine64-preloader]") it stayed flat paused as well (90 s each,
 by `application.process.id`, WE's host pid. A WE with another driver than
 the volume calls for (started before, or the volume went to or from 0) is
 restarted through Steam, once per engine start or volume change.
+
+**Audio-reactive wallpapers (opt-in).** In Settings → Wallpaper Engine,
+enable Audio-reactive wallpapers. Keep WE's audio input set to Default.
+The Steam launch option allows winepulse and sets
+`PULSE_SOURCE=@DEFAULT_MONITOR@` only for WE. The wallpaper can analyze
+everything playing on the default output, including calls, even at
+wallpaper volume 0. Other applications keep their current routing. Apps
+playing exclusively on another output are outside this mix.
+
+On GE-Proton with PipeWire the loopback stream was pinned to its sink
+(`node.dont-reconnect`, `pactl move-source-output` returned Invalid argument).
+The existing subscription watches server changes. When the new default
+sink persists for two watchdog ticks, Rustpaper restarts WE to reopen
+loopback. Expect a short visual interruption. No output name is configured.
+
+To avoid the memory growth above, WE stays running when paused in this
+mode. The watchdog shrinks idle windows and mutes playback. Capture can
+continue and paused power use may be higher. The switch defaults to off.
 
 ## Measurements
 

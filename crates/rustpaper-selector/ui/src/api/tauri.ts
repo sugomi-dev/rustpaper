@@ -77,6 +77,7 @@ export const api = {
   /// closes and reopens Steam to write WE's launch option
   setupSteam: () => run("setup_steam"),
   setStage: (stage: StageChoice) => run("set_stage", { stage }),
+  setAudioReactive: (enabled: boolean) => run("set_audio_reactive", { enabled }),
   setSandbox: (enabled: boolean) => run("set_sandbox", { enabled }),
   setOffline: (enabled: boolean) => run("set_offline", { enabled }),
   workshopQuery: (query: WorkshopQuery) => call(WorkshopPage, "workshop_query", { query }),

@@ -54,6 +54,8 @@ pub struct Config {
     /// 0..100: mpv takes it as is, WE's audio streams get it from the sound
     /// server (audio.rs; WE has no volume command).
     pub volume: u8,
+    /// Let Wallpaper Engine analyze the default output, even at volume 0.
+    pub audio_reactive: bool,
     pub playback: Playback,
     /// WE quality settings (sanitized); empty = leave WE's as they are.
     pub performance: Map<String, Value>,
@@ -174,6 +176,7 @@ pub fn parse_args() -> (Source, Option<String>) {
         stage: stage.unwrap_or_default(),
         video_player: VideoPlayer::default(),
         wine_wayland: false,
+        audio_reactive: saved.audio_reactive,
         sandbox: saved.sandbox,
         offline: saved.offline,
     };
@@ -236,6 +239,7 @@ pub fn service_config() -> Result<Config, String> {
         stage: st.stage,
         video_player: st.video_player,
         wine_wayland: st.wine_wayland,
+        audio_reactive: st.audio_reactive,
         sandbox: st.sandbox,
         offline: st.offline,
     })
@@ -261,6 +265,7 @@ mod tests {
             screensaver: ScreensaverConfig::default(),
             mute: false,
             volume: 100,
+            audio_reactive: false,
             playback: Playback::default(),
             performance: Map::new(),
             stage: StageChoice::Auto,

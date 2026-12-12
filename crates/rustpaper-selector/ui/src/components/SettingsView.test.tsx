@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   setupSteam: vi.fn(),
   getPerformance: vi.fn(),
   setStage: vi.fn(),
+  setAudioReactive: vi.fn(),
   setSandbox: vi.fn(),
   setOffline: vi.fn(),
 }));
@@ -28,6 +29,7 @@ function view(over: Partial<PerformanceView> = {}): PerformanceView {
     video_player: "mpv",
     mpv_installed: true,
     wine_wayland: false,
+    audio_reactive: false,
     stage: "auto",
     sandbox: true,
     offline: false,
@@ -59,6 +61,7 @@ describe("WallpaperEngineSection", () => {
     render(
       <WallpaperEngineSection view={view({ launch_option: { set: true, current: false, engine: "/tmp/old" } })} />,
     );
+    expect(toggle("Audio-reactive wallpapers").disabled).toBe(true);
     expect(screen.getByText("Outdated")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Set up Steam" })).toBeTruthy();
   });
@@ -81,6 +84,12 @@ describe("WallpaperEngineSection", () => {
     render(<WallpaperEngineSection view={view({ launch_option: { set: false, current: false, engine: null } })} />);
     const private_ = screen.getByRole("option", { name: "Private stage" }) as HTMLOptionElement;
     expect(private_.disabled).toBe(true);
+  });
+
+  it("enables output capture separately from volume", () => {
+    render(<WallpaperEngineSection view={view()} />);
+    fireEvent.click(toggle("Audio-reactive wallpapers"));
+    expect(api.setAudioReactive).toHaveBeenCalledWith(true);
   });
 
   it("toggles the sandbox and the network", () => {

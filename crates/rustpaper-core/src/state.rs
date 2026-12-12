@@ -139,6 +139,8 @@ pub struct State {
     /// Master volume 0..100; 0 mutes. The engine sets it on mpv and on
     /// Wallpaper Engine's audio streams (WE has no volume command).
     pub volume: u8,
+    /// Let Wallpaper Engine analyze the default output, even at volume 0.
+    pub audio_reactive: bool,
     /// Generate and apply an Omarchy theme from each applied wallpaper.
     pub wallpaper_theme: bool,
     /// WE quality settings (`config.json` keys: fps, msaa, resolution,
@@ -171,6 +173,7 @@ impl Default for State {
             lock_id: None,
             screensaver: Screensaver::default(),
             volume: 100,
+            audio_reactive: false,
             wallpaper_theme: false,
             performance: Map::new(),
             playback: Playback::default(),
@@ -331,6 +334,7 @@ mod tests {
             serde_json::from_str(r#"{"last_id":"1","autostart":true,"no_scripts":true}"#).unwrap();
         assert_eq!(s.last_id.as_deref(), Some("1"));
         assert_eq!(s.volume, 100);
+        assert!(!s.audio_reactive);
         assert!(s.sandbox, "the sandbox is on unless turned off");
         assert!(!s.offline, "the network stays unless cut");
         assert_eq!(s.playback, Playback::default());
