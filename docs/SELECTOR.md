@@ -308,6 +308,10 @@ UI code.
   - *Stage*: Automatic, Private stage (needs the launch option) or Desktop
     stage (`state.json` `stage`, `set_stage`). The engine runs itself again
     to switch.
+  - *Audio-reactive wallpapers* (`audio_reactive`, off by default) lets
+    WE analyze the default output independently of wallpaper volume.
+    Requires this build's Steam launch option. See docs/ENGINE.md for
+    output switching and the power trade-off while paused.
   - *Sandbox*: WE with a private home (`state.json` `sandbox`,
     `set_sandbox`; docs/ENGINE.md, "The sandbox"). Needs the launch option;
     the engine restarts WE to apply it. Its hint says what the sandbox
@@ -385,7 +389,7 @@ values), `save_properties(id, values)`, `wallpaper_colors(id)`,
 `set_animated_lock(enabled)`,
 `get_performance`, `set_performance(values)`, `set_playback(playback)`,
 `set_video_player(player)`, `setup_steam`, `set_stage(stage)`,
-`set_sandbox(enabled)`, `set_offline(enabled)`,
+`set_audio_reactive(enabled)`, `set_sandbox(enabled)`, `set_offline(enabled)`,
 `workshop_query(query)`, `workshop_subscribe(id)`, `workshop_unsubscribe(id)`,
 `workshop_status(ids)`, `workshop_subscriptions()`, `get_theme`,
 `theme_from_wallpaper(id)`, `set_wallpaper_theme(enabled)`, `desktop_info`.

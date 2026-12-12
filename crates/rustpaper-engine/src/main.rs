@@ -542,10 +542,20 @@ fn run() {
             }
             if we_on {
                 we_helper.tend();
-                if media.tend() {
-                    // a first registration: WE's media helper started
-                    // without the classes, and only a new WE asks again
-                    eprintln!("media: restarting Wallpaper Engine for its media integration");
+                let output_changed = we_audio.output_changed(cfg.audio_reactive)
+                    && targets.iter().any(|t| {
+                        t.source.is_none()
+                            && t.player.is_none()
+                            && audio::uses_loopback(&t.want.project)
+                    });
+                if media.tend() || output_changed {
+                    // WE opens its audio device and media integration at startup.
+                    let reason = if output_changed {
+                        "the default audio output changed"
+                    } else {
+                        "media integration registered"
+                    };
+                    eprintln!("we: restarting Wallpaper Engine ({reason})");
                     if we::restart(&cfg.performance) {
                         stage.hide_we_ui();
                     }
@@ -636,9 +646,9 @@ fn reload(
     force: bool,
 ) {
     let new_driver = new.wine_wayland != old.wine_wayland;
-    // the volume going to or from 0 turns WE's audio device off or on
-    // (launch.rs), which also only applies to a WE started again
-    let new_audio = new.mute != old.mute && audio_mismatch();
+    // The launch option selects a driver when WE starts.
+    let new_audio =
+        (new.audio_reactive != old.audio_reactive || new.mute != old.mute) && audio_mismatch();
     // so does the sandbox (launch.rs), turned on or off or missing a
     // wallpaper folder
     // (only when that changed: a launch option of another build that ignores
@@ -662,7 +672,7 @@ fn reload(
             if new_driver {
                 "new Wine driver"
             } else if new_audio {
-                "audio turned on or off"
+                "audio driver changed"
             } else if new_sandbox {
                 "the sandbox changed"
             } else {
@@ -791,11 +801,14 @@ fn outside_folders(cfg: &Config) -> Vec<std::path::PathBuf> {
 }
 
 /// The running WE has another audio driver than the launch option would
-/// give it now (launch.rs: none at volume 0, else ALSA, never winepulse;
-/// a WE started before this or by hand has winepulse), and the launch
-/// option runs us: a restart through Steam then fixes it.
+/// give it now, or was started by hand without the loopback source.
 fn audio_mismatch() -> bool {
-    we::audio().is_some_and(|a| a != launch::WeAudio::wanted()) && launch::configured()
+    let wanted = launch::WeAudio::wanted();
+    we::audio().is_some_and(|a| {
+        a != wanted
+            || (wanted == launch::WeAudio::Pulse
+                && we::env_var("PULSE_SOURCE").as_deref() != Some("@DEFAULT_MONITOR@"))
+    }) && launch::configured()
 }
 
 /// A video wallpaper mpv can play.
@@ -1226,8 +1239,11 @@ fn watchdog(
         }
     }
     // no monitor shows a WE window (every one plays a video in mpv, or the
-    // Playback rules paused them all): WE pauses, so it costs nothing
+    // Playback rules paused them all): mute WE and stop it when safe
     let all = !we_needed || !we_playing;
+    // SIGSTOP with a live winepulse stream can grow pipewire-pulse
+    // indefinitely (launch.rs). Use the per-window pause path instead.
+    let stop = we_on && all && !cfg.audio_reactive && we::can_stop_renderers();
     let freeze = private.is_some();
     // a paused monitor next to playing ones: WE renders its window small
     // (it cannot be stopped for one window), full size again on resume
@@ -1242,7 +1258,7 @@ fn watchdog(
                 continue;
             }
             let paused = !locked && *group_paused;
-            if paused && !all && !t.shrunk {
+            if paused && !stop && !t.shrunk {
                 shrink_window(t);
             } else if !paused && t.shrunk {
                 open_window(t);
@@ -1257,7 +1273,7 @@ fn watchdog(
         }
     }
     if we_on && freeze {
-        we::set_paused(all);
+        we::set_paused(stop);
     }
     // a desktop stage: the paused windows' hidden outputs stop rendering
     if we_on && !freeze {
@@ -1281,7 +1297,7 @@ fn watchdog(
         }
         // with every window resting nothing shows WE: stopped as on the
         // private stage (we::set_paused, docs/ENGINE.md "WE only when needed")
-        we::set_paused(all);
+        we::set_paused(stop);
     }
     // muted then too: WE's own `-control mute` does nothing (audio.rs)
     if we_on {
@@ -1365,6 +1381,7 @@ mod tests {
             screensaver: Default::default(),
             mute: false,
             volume: 100,
+            audio_reactive: false,
             playback: Playback::default(),
             performance: Default::default(),
             stage: StageChoice::Private,

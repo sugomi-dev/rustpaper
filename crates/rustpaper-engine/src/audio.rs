@@ -15,7 +15,7 @@
 //! connection each 2 s) came to ~187k connections to pipewire-pulse in 4.6
 //! days (~2 kB each, 2026-11-27).
 //!
-//! Through Wine's ALSA driver (launch.rs: never winepulse) WE's stream is
+//! Through Wine's ALSA driver (the default at nonzero volume) WE's stream is
 //! named "ALSA plug-in [wine64-preloader]" instead; its
 //! `application.process.id` is WE's pid, the host's (pressure-vessel keeps
 //! the pid namespace), which identifies it.
@@ -37,6 +37,7 @@ pub struct WeAudio {
     watch: Option<Watch>,
     /// What the streams were last brought to.
     applied: Option<(u8, bool)>,
+    output: DefaultOutput,
 }
 
 /// `pactl subscribe` and the flag its reader thread raises.
@@ -44,6 +45,8 @@ struct Watch {
     child: Child,
     /// A sink input appeared or changed since the last listing.
     dirty: Arc<AtomicBool>,
+    /// The server's defaults may have changed.
+    server: Arc<AtomicBool>,
     /// The reader saw `pactl` exit.
     done: Arc<AtomicBool>,
 }
@@ -58,6 +61,7 @@ impl Drop for Watch {
 impl Watch {
     fn start() -> std::io::Result<Self> {
         let mut child = Command::new("pactl")
+            .env("LC_ALL", "C")
             .arg("subscribe")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -66,17 +70,25 @@ impl Watch {
         let out = child.stdout.take().expect("piped stdout");
         let dirty = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
-        let (d, e) = (dirty.clone(), done.clone());
+        let server = Arc::new(AtomicBool::new(true));
+        let (d, e, changed) = (dirty.clone(), done.clone(), server.clone());
         std::thread::spawn(move || {
             for line in BufReader::new(out).lines() {
                 let Ok(line) = line else { break };
-                if stream_event(&line) {
+                if line.contains(" on server ") {
+                    changed.store(true, Ordering::SeqCst);
+                } else if stream_event(&line) {
                     d.store(true, Ordering::SeqCst);
                 }
             }
             e.store(true, Ordering::SeqCst);
         });
-        Ok(Self { child, dirty, done })
+        Ok(Self {
+            child,
+            dirty,
+            server,
+            done,
+        })
     }
 }
 
@@ -86,7 +98,71 @@ fn stream_event(line: &str) -> bool {
         && (line.starts_with("Event 'new'") || line.starts_with("Event 'change'"))
 }
 
+/// Read the active project's flag only on a confirmed output switch.
+/// A non-reactive desktop should keep running even if the lock screen
+/// or screensaver uses audio.
+pub fn uses_loopback(project: &std::path::Path) -> bool {
+    std::fs::read_to_string(project).is_ok_and(|json| declares_audio_processing(&json))
+}
+
+fn declares_audio_processing(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json.trim_start_matches('\u{feff}'))
+        .is_ok_and(|p| p["general"]["supportsaudioprocessing"].as_bool() == Some(true))
+}
+
+/// Wine's loopback stream is pinned to the sink it opened (PipeWire
+/// reports node.dont-reconnect and rejects move-source-output). Wait for
+/// the same replacement on two ticks to skip transient fallback sinks.
+#[derive(Default)]
+struct DefaultOutput {
+    current: Option<String>,
+    pending: Option<String>,
+}
+
+impl DefaultOutput {
+    fn observe(&mut self, sink: String) -> bool {
+        if self.current.is_none() || self.current.as_ref() == Some(&sink) {
+            self.current = Some(sink);
+            self.pending = None;
+            return false;
+        }
+        if self.pending.as_ref() == Some(&sink) {
+            self.current = self.pending.take();
+            return true;
+        }
+        self.pending = Some(sink);
+        false
+    }
+}
+
 impl WeAudio {
+    /// Reuse the volume subscription. Query only on startup, server
+    /// events and one follow-up tick to confirm a changed default.
+    pub fn output_changed(&mut self, reactive: bool) -> bool {
+        if !reactive {
+            self.output = DefaultOutput::default();
+            return false;
+        }
+        let Some(watch) = &self.watch else {
+            return false;
+        };
+        if !watch.server.swap(false, Ordering::SeqCst)
+            && self.output.pending.is_none()
+            && self.output.current.is_some()
+        {
+            return false;
+        }
+        let Ok(out) = Command::new("pactl").arg("get-default-sink").output() else {
+            return false;
+        };
+        let sink = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() || sink.trim().is_empty() {
+            self.output.pending = None;
+            return false;
+        }
+        self.output.observe(sink.trim().to_owned())
+    }
+
     /// Sets every WE stream to `volume` (0..100), muted when `mute`.
     pub fn apply(&mut self, volume: u8, mute: bool) {
         if self.broken {
@@ -187,6 +263,33 @@ fn changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_projects_requesting_audio_need_output_recovery() {
+        assert!(declares_audio_processing(
+            r#"{"general":{"supportsaudioprocessing":true}}"#
+        ));
+        assert!(!declares_audio_processing(
+            r#"{"general":{"supportsaudioprocessing":false}}"#
+        ));
+        assert!(!declares_audio_processing(
+            r#"{"general":{"properties":{}}}"#
+        ));
+        assert!(!declares_audio_processing("{}"));
+    }
+
+    #[test]
+    fn follows_stable_output_changes_once() {
+        let mut output = DefaultOutput::default();
+        assert!(!output.observe("bluetooth".into()));
+        assert!(!output.observe("hdmi".into()));
+        assert!(!output.observe("bluetooth".into()));
+        assert!(!output.observe("usb".into()));
+        assert!(output.observe("usb".into()));
+        assert!(!output.observe("usb".into()));
+        assert!(!output.observe("hdmi".into()));
+        assert!(output.observe("hdmi".into()));
+    }
 
     #[test]
     fn only_we_streams_off_target_change() {

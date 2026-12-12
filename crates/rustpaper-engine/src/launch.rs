@@ -40,7 +40,7 @@
 //! (shared memory and sockets in `/tmp` and `/dev/shm`). pressure-vessel's
 //! bwrap nests its own user namespace inside ours.
 //!
-//! WE's audio never goes through Wine's PulseAudio driver ([`WeAudio`]).
+//! Only audio-reactive mode uses Wine's PulseAudio driver ([`WeAudio`]).
 //! The watchdog pauses WE with SIGSTOP (we::set_paused), and a stopped
 //! winepulse client made pipewire-pulse 1.6.9 grow by the rate of its
 //! stream (float32 2ch 48 kHz, 384 kB/s; measured ~440 kB/s) for as long as
@@ -48,8 +48,8 @@
 //! the whole time), returned only by restarting pipewire-pulse. Running,
 //! the same stream stayed flat; through Wine's ALSA driver (which the Steam
 //! runtime routes to pipewire-pulse too, "ALSA plug-in [wine64-preloader]")
-//! it stayed flat stopped as well (90 s each, 2026-11-27). With the volume
-//! at 0 WE gets no audio driver at all, so it opens no stream.
+//! it stayed flat stopped as well (90 s each, 2026-11-27). In audio-reactive
+//! mode we keep WE running and shrink its paused windows instead.
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -175,14 +175,14 @@ fn stage_env(
 }
 
 /// WE's audio driver, chosen by the launch option through Wine's DLL
-/// overrides (the module docs say why never winepulse).
+/// overrides (the module docs say why winepulse is opt-in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeAudio {
     /// No driver: no stream at all (volume 0).
     Off,
     /// Wine's ALSA driver.
     Alsa,
-    /// Wine's default, PulseAudio: a WE not started by this launch option.
+    /// Wine's default, PulseAudio, needed for output loopback.
     Pulse,
 }
 
@@ -193,10 +193,15 @@ const NO_PULSE: &str = "winepulse.drv=d";
 const NO_AUDIO: &str = "winepulse.drv=d;winealsa.drv=d";
 
 impl WeAudio {
-    /// What the launch option gives WE: the selector's volume 0 turns
-    /// audio off.
     pub fn wanted() -> Self {
-        if rustpaper_core::state::load().volume == 0 {
+        let state = rustpaper_core::state::load();
+        Self::driver(state.volume, state.audio_reactive)
+    }
+
+    fn driver(volume: u8, reactive: bool) -> Self {
+        if reactive {
+            Self::Pulse
+        } else if volume == 0 {
             Self::Off
         } else {
             Self::Alsa
@@ -431,9 +436,13 @@ pub fn run(command: &[String]) -> ! {
         }
     }
     // Proton appends its own overrides to ours
-    let audio = WeAudio::wanted();
+    let audio = WeAudio::driver(state.volume, state.audio_reactive);
+    if audio == WeAudio::Pulse {
+        // Scope capture to WE. Leave other apps and the default input alone.
+        cmd.env("PULSE_SOURCE", "@DEFAULT_MONITOR@");
+    }
+    eprintln!("rustpaper we-launch: Wallpaper Engine's audio: {audio:?}");
     if let Some(o) = audio.overrides(std::env::var("WINEDLLOVERRIDES").ok()) {
-        eprintln!("rustpaper we-launch: Wallpaper Engine's audio: {audio:?}");
         cmd.env("WINEDLLOVERRIDES", o);
     }
     let err = cmd.exec();
@@ -491,7 +500,18 @@ mod tests {
     }
 
     #[test]
-    fn we_audio_never_uses_winepulse() {
+    fn loopback_is_opt_in_and_independent_of_playback_volume() {
+        assert_eq!(WeAudio::driver(0, false), WeAudio::Off);
+        assert_eq!(WeAudio::driver(50, false), WeAudio::Alsa);
+        for volume in [0, 50] {
+            let driver = WeAudio::driver(volume, true);
+            assert_eq!(driver, WeAudio::Pulse);
+            assert_eq!(driver.overrides(Some("x=n".into())).as_deref(), Some("x=n"));
+        }
+    }
+
+    #[test]
+    fn audio_driver_overrides() {
         assert_eq!(WeAudio::Off.overrides(None).as_deref(), Some(NO_AUDIO));
         assert_eq!(
             WeAudio::Off.overrides(Some("d3d11=n".into())).as_deref(),
