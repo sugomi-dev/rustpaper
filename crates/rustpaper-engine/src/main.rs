@@ -542,7 +542,12 @@ fn run() {
             }
             if we_on {
                 we_helper.tend();
-                let output_changed = we_audio.output_changed(cfg.audio_reactive);
+                let output_changed = we_audio.output_changed(cfg.audio_reactive)
+                    && targets.iter().any(|t| {
+                        t.source.is_none()
+                            && t.player.is_none()
+                            && audio::uses_loopback(&t.want.project)
+                    });
                 if media.tend() || output_changed {
                     // WE opens its audio device and media integration at startup.
                     let reason = if output_changed {

@@ -98,6 +98,18 @@ fn stream_event(line: &str) -> bool {
         && (line.starts_with("Event 'new'") || line.starts_with("Event 'change'"))
 }
 
+/// Read the active project's flag only on a confirmed output switch.
+/// A non-reactive desktop should keep running even if the lock screen
+/// or screensaver uses audio.
+pub fn uses_loopback(project: &std::path::Path) -> bool {
+    std::fs::read_to_string(project).is_ok_and(|json| declares_audio_processing(&json))
+}
+
+fn declares_audio_processing(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json.trim_start_matches('\u{feff}'))
+        .is_ok_and(|p| p["general"]["supportsaudioprocessing"].as_bool() == Some(true))
+}
+
 /// Wine's loopback stream is pinned to the sink it opened (PipeWire
 /// reports node.dont-reconnect and rejects move-source-output). Wait for
 /// the same replacement on two ticks to skip transient fallback sinks.
@@ -251,6 +263,20 @@ fn changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_projects_requesting_audio_need_output_recovery() {
+        assert!(declares_audio_processing(
+            r#"{"general":{"supportsaudioprocessing":true}}"#
+        ));
+        assert!(!declares_audio_processing(
+            r#"{"general":{"supportsaudioprocessing":false}}"#
+        ));
+        assert!(!declares_audio_processing(
+            r#"{"general":{"properties":{}}}"#
+        ));
+        assert!(!declares_audio_processing("{}"));
+    }
 
     #[test]
     fn follows_stable_output_changes_once() {

@@ -727,7 +727,8 @@ On GE-Proton with PipeWire the loopback stream was pinned to its sink
 (`node.dont-reconnect`, `pactl move-source-output` returned Invalid argument).
 The existing subscription watches server changes. When the new default
 sink persists for two watchdog ticks, Rustpaper restarts WE to reopen
-loopback. Expect a short visual interruption. No output name is configured.
+loopback only if a current WE project declares
+`general.supportsaudioprocessing`. Expect a short visual interruption. No output name is configured.
 
 To avoid the memory growth above, WE stays running when paused in this
 mode. The watchdog shrinks idle windows and mutes playback. Capture can
